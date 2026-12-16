@@ -37,9 +37,17 @@ void mapManager::createMap(mapDefinition *dMap)
 
 void mapManager::s_test()
 {
-    for ( Map *tab : qAsConst(_ecu->ecuDef.RAMtables))
+    for ( Map *declMap : qAsConst(_ecu->ecuDef.RAMtables))
     {
-        mapWidget *table = new mapWidget(nullptr, tab);
+        mapDefinition *defMap = new mapDefinition;
+        defMap->declMap = declMap;
+        if(declMap->X_axis.addr != 0)
+            defMap->X_axis = QByteArray(declMap->X_axis.byteSize(), 'w');   // читаем оси
+        if(declMap->Y_axis.addr != 0)
+            defMap->Y_axis = QByteArray(declMap->Y_axis.byteSize(), 'r');
+        defMap->Map = QByteArray(declMap->byteSize(), '4');
+
+        mapWidget *table = new mapWidget(nullptr, defMap, &colormap);
         addMapToTree(table);
     }
 }

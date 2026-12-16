@@ -3,7 +3,8 @@
 
 #include <QGroupBox>
 #include "qtreewidget.h"
-#include "src/map-decl/map.h"
+#include "src/ecu/ecu.h"
+// #include "src/map-decl/map.h"
 // #include "src/widgets/ecuManagerWidget.h"
 #include "src/widgets/mapWidget/mapwidget.h"
 

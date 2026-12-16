@@ -1,6 +1,8 @@
 #ifndef MAPMODEL_H
 #define MAPMODEL_H
 
+#include "src/abstract-memory.h"
+#include "src/map-decl/map.h"
 #include <QAbstractTableModel>
 #include <QPalette>
 #include <QBrush>
@@ -8,7 +10,6 @@
 #include <QElapsedTimer>
 //#include <qqml.h>
 
-#include "../../ecu/ecu.h"
 
 struct Tracer_marker2
 {

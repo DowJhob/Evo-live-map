@@ -54,7 +54,7 @@ int main(int argc, char *argv[])
     // _ecuManager->fillECU_Models(ECU->getAvailModels());
 
     mainWindow.setECUmanager(_ecuManager);
-
+    ECU->test();
     //========================================================================================
     gaugeWidget wbWgt{"           = Wideband2 =           ", 4, &mainWindow};
     WB *wb = new WB;

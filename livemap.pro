@@ -12,7 +12,7 @@ CONFIG += opengl
 
 QT     += core gui xml serialport #datavisualization
 #widgets
-# QT     += quick qml
+QT     += quick qml
 
 
 # https://bugreports.qt.io/browse/QTCREATORBUG-24987
@@ -137,6 +137,7 @@ SOURCES += src/main.cpp\
     src/widgets/loggermanager.cpp \
     src/widgets/mapManager/mapmanager.cpp \
     src/widgets/mapWidget/mapmodel.cpp \
+    src/widgets/mapWidget/mapmodel_QML.cpp \
     src/widgets/mapWidget/mapview.cpp \
     src/widgets/mapWidget/mapwidget.cpp \
     src/widgets/wb-manager/wb-managerWidget.cpp \
@@ -206,6 +207,7 @@ HEADERS  += src/mainwindow.h \
     src/widgets/loggermanager.h \
     src/widgets/mapManager/mapmanager.h \
     src/widgets/mapWidget/mapmodel.h \
+    src/widgets/mapWidget/mapmodel_QML.h \
     src/widgets/mapWidget/mapview.h \
     src/widgets/mapWidget/mapwidget.h \
     src/widgets/wb-manager/wb-managerWidget.h \
@@ -233,6 +235,7 @@ RESOURCES += \
 
 DISTFILES += \
     src/widgets/mapWidget/fff.qml \
+    src/widgets/mapWidget/mapView_QML.qml \
     src/widgets/mapWidget/rrr.qml \
     xdf/80700010-jcsbanks.xdf \
     xdf/80700010_DMA-stockDMA-byNanner55.xdf \

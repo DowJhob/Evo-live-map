@@ -7,6 +7,7 @@
 
 #include "mapmodel.h"
 #include "mapview.h"
+#include "src/ecu/mapDefinition.h"
 
 
 class mapWidget : public QWidget
