@@ -119,16 +119,27 @@ bool OP13::five_baud_init()
 
 QByteArray OP13::read(uint lenght)
 {
-    //Get bytes waiting to be read
-    DWORD FT_RxQ_Bytes;
+    //Get bytes waiting to be read, but don't wait forever if the ECU doesn't answer
+    DWORD FT_RxQ_Bytes = 0;
+    QElapsedTimer timer;
+    timer.start();
     do
     {
         _ftdi->FT_GetQueueStatus(_ftdi->ftHandle, &FT_RxQ_Bytes);
-        //qDebug() << "OP13::read2" << FT_RxQ_Bytes;
+        if (FT_RxQ_Bytes >= lenght)
+            break;
+        if (timer.elapsed() > (qint64)_readTimeout)
+        {
+            qDebug() << "OP13::read timeout, wanted" << lenght << "got" << FT_RxQ_Bytes;
+            break;
+        }
+        QThread::usleep(200);
     }
-    while (FT_RxQ_Bytes < lenght);
+    while (true);
 
-    ulong Reads;
+    ulong Reads = 0;
+    if (FT_RxQ_Bytes > sizeof(in_buf))
+        FT_RxQ_Bytes = sizeof(in_buf);
     _ftdi->FT_Read(_ftdi->ftHandle, in_buf, FT_RxQ_Bytes, &Reads);
     QByteArray a = QByteArray( (char*)in_buf, Reads);
 //    qDebug() << "Readed bytes " << a.toHex(':') << Reads << endl;
