@@ -168,8 +168,8 @@ device deviceNativeFilter::getDevProp(PDEV_BROADCAST_DEVICEINTERFACE pDevInf)
             //qDebug()<< "DeviceInstanceId" << DeviceInstanceId;
             return device
             {
-                regKey.value("Mfg", "").toString().split(';').at(1),
-                        regKey.value("DeviceDesc", "").toString().split(';').at(1),
+                regKey.value("Mfg", "").toString().section(';', -1),
+                        regKey.value("DeviceDesc", "").toString().section(';', -1),
                         "",
                         DeviceInstanceId,
                         DeviceUniqueID,
@@ -210,34 +210,36 @@ QByteArray deviceNativeFilter::getDeviceDesc(HDEVINFO hDevInfo, SP_DEVINFO_DATA 
 
 void deviceNativeFilter::checkType(device dev)
 {
-   //qDebug() << "enumerator::checkType start dev.classDev" << dev.classDev;
-    //    if (pDevInf->dbcc_classguid == GUID({ 0x219d0508, 0x57a8, 0x4ff5, {0x97, 0xa1, 0xbd, 0x86, 0x58, 0x7c, 0x6c, 0x7e}})               // FTDI_D2XX_Device Class GUID
-    //            || pDevInf->dbcc_classguid == GUID{ 0x6d1781b7, 0xc987, 0x4f6c, {0x8d, 0x4f, 0x1e, 0xfc, 0x09, 0x8b, 0xea, 0x67}} )  // проверим на соответствие тактриксу оп20
     dev.FunctionLibrary.clear();
+
+    // Tactrix OpenPort 1.3 (FTDI, D2XX driver): identify by USB VID/PID.
+    // It has no J2534 DLL and normally enumerates as a USB/FTDIBUS device, not as a COM port,
+    // so the Ports-class check below never matched it (shown as "No interface").
+    // PID_6001 is FTDI's generic PID: other FTDI cables may also be listed, but the
+    // combo box shows the device description so the user picks the right one.
+    if ( dev.DeviceInstanceId.contains(tactrixOP13_DeviceInstanceId,  Qt::CaseInsensitive) ||
+         dev.DeviceInstanceId.contains(tactrixOP13_DeviceInstanceId2, Qt::CaseInsensitive) )
+    {
+        dev.type = deviceType::OP13;
+        emit deviceEvent(dev);
+        return;
+    }
+
     dev.FunctionLibrary = getDLLpath( dev.Mfg, reg64);
     if(!dev.FunctionLibrary.isEmpty()
-            &&dev.classDev != GUID{ 0x6d1781b7, 0xc987, 0x4f6c, {0x8d, 0x4f, 0x1e, 0xfc, 0x09, 0x8b, 0xea, 0x67}}  // exlude tactrix strange interface https://www.evoxforums.com/threads/bricked-my-ecu.236402/
+            && dev.classDev != GUID{ 0x6d1781b7, 0xc987, 0x4f6c, {0x8d, 0x4f, 0x1e, 0xfc, 0x09, 0x8b, 0xea, 0x67}}  // exclude tactrix strange interface https://www.evoxforums.com/threads/bricked-my-ecu.236402/
             )
     {
         if(dev.DeviceInstanceId.contains(tactrixOP20_DeviceInstanceId2) )
-        { //
-            dev.type =  deviceType::OP20;
-        }
+            dev.type = deviceType::OP20;
         else
-        {
-            dev.type =  deviceType::J2534;
-        }
+            dev.type = deviceType::J2534;
     }
-    else if (//(dev.classDev == GUID{0x219d0508, 0x57a8, 0x4ff5, {0x97, 0xa1, 0xbd, 0x86, 0x58, 0x7c, 0x6c, 0x7e}}) //||      // FTDI_D2XX_Device Class GUID
-             //(dev.classDev == GUID{ 0x86e0d1e0, 0x8089, 0x11d0, {0x9c, 0xe4, 0x08, 0x00, 0x3e, 0x30, 0x1f, 0x73}}) ||            // FTDI_VCP_Device Class GUID
-             (dev.classDev == GUID{ 0x4d36e978, 0xe325, 0x11ce, {0xbf, 0xc1, 0x08, 0x00, 0x2b, 0xe1, 0x03, 0x18}})       // Serial and parralel ports standart Windows class (seeng Openport1.3 (as serial port))
-             )
+    else if (dev.classDev == GUID{ 0x4d36e978, 0xe325, 0x11ce, {0xbf, 0xc1, 0x08, 0x00, 0x2b, 0xe1, 0x03, 0x18}})  // OP1.3 on the FTDI VCP (COM port) driver
     {
-        dev.type =  deviceType::OP13;
+        dev.type = deviceType::OP13;
     }
     else
         return;
-    //qDebug() << "enumerator::checkType dev.type" << (int)dev.type << dev.DeviceUniqueID << dev.DeviceInstanceId + "/" + dev.DeviceDesc + "/" + dev.Mfg;
     emit deviceEvent(dev);
-
 }
