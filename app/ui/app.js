@@ -43,6 +43,11 @@ const S = {
   logs: [], showTech: store.get('showTech', false),
   wb: Object.assign({ source: 'ecu', preset: 'aem1', a0: 10, a5: 20 }, store.get('wb', {})),
   resetArmed: false,
+  logger: { recording: false, path: '', rows: 0, seconds: 0 },
+  chartSel: store.get('chartSel', []),
+  hist: [],
+  patcher: { xml: '', rom: '', romSize: 0, dirty: false, patches: [] },
+  patchSel: null, forceArm: null, overwriteArm: false,
 };
 
 const LOGO = '<svg width="28" height="28" viewBox="0 0 64 64" aria-hidden="true"><rect x="4" y="4" width="56" height="56" rx="14" fill="#1C222B" stroke="#F5A524" stroke-width="3"/><g fill="#F5A524" opacity="0.35"><rect x="14" y="36" width="8" height="8" rx="1.5"/><rect x="24" y="36" width="8" height="8" rx="1.5"/><rect x="34" y="26" width="8" height="8" rx="1.5"/><rect x="24" y="26" width="8" height="8" rx="1.5"/></g><path d="M12 46 L24 38 L34 30 L52 16" fill="none" stroke="#F5A524" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"/><circle cx="34" cy="30" r="5" fill="#4FD1C5"/></svg>';
@@ -124,7 +129,7 @@ function renderBar() {
 }
 function renderTabs() {
   $('#tabs').innerHTML = '<div class="tabs" role="tablist">' + TABS.map(([id, label]) =>
-    '<button role="tab" aria-selected="' + (S.tab === id) + '" data-tab="' + id + '" class="' + (S.tab === id ? 'on' : '') + '">' + esc(label) + '</button>').join('') + '</div>';
+    '<button role="tab" aria-selected="' + (S.tab === id) + '" data-tab="' + id + '" class="' + (S.tab === id ? 'on' : '') + '">' + (id === 'logger' && S.logger.recording ? '<span class="recdot"></span>' : '') + esc(label) + '</button>').join('') + '</div>';
   $$('#tabs button').forEach(b => b.onclick = () => { S.tab = b.dataset.tab; store.set('tab', S.tab); renderTabs(); renderPage(); });
 }
 function toggleConnect() {
@@ -151,6 +156,8 @@ function renderPage() {
   if (S.tab === 'connect') { p.innerHTML = connectHtml(); bindConnect(); renderLog(); }
   else if (S.tab === 'live') { p.innerHTML = liveHtml(); bindLive(); }
   else if (S.tab === 'about') p.innerHTML = aboutHtml();
+  else if (S.tab === 'logger') { p.innerHTML = loggerHtml(); bindLogger(); }
+  else if (S.tab === 'patcher') { p.innerHTML = patcherHtml(); bindPatcher(); }
   else p.innerHTML = placeholderHtml(S.tab);
   $('#stripWrap').innerHTML = S.tab === 'live' ? '<div class="strip" id="strip"></div>' : '';
   if (S.sel) { const td = cellTd(S.sel); if (td) td.classList.add('sel'); }
@@ -408,6 +415,7 @@ function onCellWritten(p) {
 let liveQueued = false;
 function onLive(v) {
   S.live = v;
+  pushHistory(v);
   if (!liveQueued) { liveQueued = true; requestAnimationFrame(() => { liveQueued = false; updateLive(false); }); }
 }
 function updateLive(force) {
@@ -443,6 +451,7 @@ function updateLive(force) {
     if (wi >= 0 && wi < v.length) { const [a0, a5] = wbRange(); const volts = Math.max(0, Math.min(5, v[wi])); afr.textContent = (a0 + (a5 - a0) * volts / 5).toFixed(1); }
     else afr.textContent = '--';
   }
+  if (S.tab === 'logger' && !POPOUT) updateLoggerLive();
 }
 
 // ------------------------------------------------------------------ messages from the core
@@ -475,6 +484,21 @@ function onCore(payload) {
     case 'maps': onMaps(msg); break;
     case 'live': onLive(msg.v || []); break;
     case 'cellWritten': onCellWritten(msg); break;
+    case 'logger': {
+      if (POPOUT) break;
+      const was = S.logger.recording;
+      S.logger = msg;
+      if (was !== msg.recording) { renderTabs(); if (S.tab === 'logger') renderPage(); }
+      else if (S.tab === 'logger') updateLoggerLive();
+      break;
+    }
+    case 'patcher':
+      if (POPOUT) break;
+      S.patcher = msg;
+      if (S.patchSel && !msg.patches.some(p => p.name === S.patchSel)) S.patchSel = null;
+      if (!S.patchSel && msg.patches.length) S.patchSel = msg.patches[0].name;
+      if (S.tab === 'patcher') renderPage();
+      break;
     case 'log': if (!POPOUT) addLog(msg.level, msg.text); break;
     case 'coreExit':
       S.coreAlive = false; S.connected = false; S.connecting = false;
@@ -532,6 +556,158 @@ function renderPopout() {
   $('#page').innerHTML = m ? paneHtml(i) : '<div class="empty">' + (S.connected ? 'Loading the map…' : 'Not connected.<br>This window shows the map again when the ECU is connected.') + '</div>';
   if (m) { document.title = m.name + ' · Evo Live Map'; bindTables(); if (S.sel) { const td = cellTd(S.sel); if (td) td.classList.add('sel'); } }
   updateLive(true);
+}
+
+// ------------------------------------------------------------------ logger
+
+const HIST_S = 120;
+function pushHistory(v) {
+  const now = performance.now() / 1000;
+  S.hist.push({ t: now, v: v });
+  while (S.hist.length && now - S.hist[0].t > HIST_S) S.hist.shift();
+}
+function mutList() { return Object.entries(S.mut).map(([n, name]) => ({ n: +n, name })).sort((a, b) => a.n - b.n); }
+function fmtDur(s) { s = Math.floor(s || 0); const m = Math.floor(s / 60); return m + ':' + String(s % 60).padStart(2, '0'); }
+function loggerHtml() {
+  const L = S.logger, chans = mutList();
+  const sel = S.chartSel.filter(n => chans.some(c => c.n === n));
+  const cards = sel.length
+    ? sel.map(n => { const c = chans.find(x => x.n === n); return '<div class="chart"><div class="chart-h"><b>' + esc(c.name) + '</b><span class="cv" id="cv-' + n + '">--</span></div><canvas id="cc-' + n + '"></canvas></div>'; }).join('')
+    : '<div class="empty">' + (S.connected ? 'Tick channels on the left to chart them.' : 'Connect to the ECU to see live values.') + '</div>';
+  return '<div class="side wide">' +
+      '<div class="card"><div class="card-h">Recording' + (L.recording ? '<span class="rec">● REC</span>' : '') + '</div>' +
+        '<button class="btn ' + (L.recording ? 'stop' : 'go') + ' big wide" id="bRec"' + (S.connected || L.recording ? '' : ' disabled') + '>' + (L.recording ? 'Stop logging' : 'Start logging') + '</button>' +
+        '<div class="hint">' + (S.connected ? 'Saves every live value from the ECU, at the full update rate, to a CSV file you can open in Excel or a log viewer.' : 'Connect to the ECU first.') + '</div>' +
+        '<div class="kv"><span>Time</span><b id="lgTime">' + fmtDur(L.seconds) + '</b></div>' +
+        '<div class="kv"><span>Rows</span><b id="lgRows">' + L.rows + '</b></div>' +
+        '<div class="kv col"><span>File</span><b class="path" id="lgPath">' + esc(L.path || 'Documents\\Evo Live Map\\Logs') + '</b></div>' +
+        '<button class="btn" id="bOpenLog"' + (L.path ? '' : ' disabled') + '>Show in folder</button>' +
+      '</div>' +
+      '<div><div class="sect">Channels to chart</div>' + (chans.length
+        ? chans.map(c => '<label class="mapitem"><input type="checkbox" data-chan="' + c.n + '"' + (sel.includes(c.n) ? ' checked' : '') + '><span class="nm">' + esc(c.name) + '</span><span class="po" id="lvv-' + c.n + '"></span></label>').join('')
+        : '<div class="hint">The channel list comes from the definition file once connected.</div>') + '</div>' +
+    '</div>' +
+    '<div class="work"><div class="charts">' + cards + '</div></div>';
+}
+function bindLogger() {
+  const r = $('#bRec'); if (r) r.onclick = () => send({ cmd: S.logger.recording ? 'loggerStop' : 'loggerStart' });
+  const o = $('#bOpenLog'); if (o) o.onclick = () => invoke('open_path', { path: S.logger.path }).catch(e => addLog('warn', 'Could not open the folder: ' + e));
+  $$('#page [data-chan]').forEach(cb => cb.onchange = () => {
+    const n = +cb.dataset.chan;
+    if (cb.checked) { if (!S.chartSel.includes(n)) S.chartSel.push(n); } else S.chartSel = S.chartSel.filter(x => x !== n);
+    store.set('chartSel', S.chartSel); renderPage();
+  });
+}
+function updateLoggerLive() {
+  const L = S.logger;
+  const tEl = $('#lgTime'); if (tEl) tEl.textContent = fmtDur(L.seconds);
+  const rEl = $('#lgRows'); if (rEl) rEl.textContent = L.rows;
+  const v = S.live;
+  for (const c of mutList()) { const e = document.getElementById('lvv-' + c.n); if (e && c.n < v.length) e.textContent = fmtLive(v[c.n]); }
+  drawCharts();
+}
+function drawCharts() {
+  const now = performance.now() / 1000, span = 60;
+  for (const n of S.chartSel) {
+    const cv = document.getElementById('cc-' + n); if (!cv) continue;
+    const val = document.getElementById('cv-' + n);
+    const dpr = window.devicePixelRatio || 1, w = cv.clientWidth, h = cv.clientHeight;
+    if (!w || !h) continue;
+    if (cv.width !== Math.round(w * dpr) || cv.height !== Math.round(h * dpr)) { cv.width = Math.round(w * dpr); cv.height = Math.round(h * dpr); }
+    const g = cv.getContext('2d');
+    g.setTransform(dpr, 0, 0, dpr, 0, 0);
+    g.clearRect(0, 0, w, h);
+    g.strokeStyle = '#262D38'; g.lineWidth = 1;
+    for (let i = 1; i < 4; i++) { const y = Math.round(h * i / 4) + 0.5; g.beginPath(); g.moveTo(0, y); g.lineTo(w, y); g.stroke(); }
+    const pts = S.hist.filter(p => now - p.t <= span && n < p.v.length);
+    if (!pts.length) { if (val) val.textContent = '--'; continue; }
+    let lo = Infinity, hi = -Infinity;
+    for (const p of pts) { const x = p.v[n]; if (x < lo) lo = x; if (x > hi) hi = x; }
+    const rlo = lo, rhi = hi;
+    if (hi - lo < 1e-6) { hi += 1; lo -= 1; }
+    const pad = (hi - lo) * 0.1; lo -= pad; hi += pad;
+    g.strokeStyle = '#F5A524'; g.lineWidth = 1.5; g.beginPath();
+    pts.forEach((p, i) => { const x = w - (now - p.t) / span * w, y = h - (p.v[n] - lo) / (hi - lo) * h; if (i) g.lineTo(x, y); else g.moveTo(x, y); });
+    g.stroke();
+    g.fillStyle = '#9AA4B2'; g.font = '11px Consolas, monospace';
+    g.fillText('max ' + fmtLive(rhi), 6, 14); g.fillText('min ' + fmtLive(rlo), 6, h - 6);
+    if (val) val.textContent = fmtLive(pts[pts.length - 1].v[n]);
+  }
+}
+
+// ------------------------------------------------------------------ patcher
+
+const PSTATUS = { patched: ['Patched', 'ok'], original: ['Not patched', ''], mismatch: ['Matches neither', 'bad'], outside: ['Outside this ROM', 'bad'], noRom: ['Open a ROM', ''] };
+function baseName(p) { return String(p || '').split(/[\\/]/).pop(); }
+function dirName(p) { const s = String(p || ''); const i = Math.max(s.lastIndexOf('\\'), s.lastIndexOf('/')); return i > 0 ? s.slice(0, i) : ''; }
+function patcherHtml() {
+  const P = S.patcher, sel = P.patches.find(p => p.name === S.patchSel);
+  const cats = {};
+  P.patches.forEach(p => { const c = p.category || 'Patches'; (cats[c] = cats[c] || []).push(p); });
+  const rows = P.patches.length
+    ? Object.entries(cats).map(([c, list]) => '<tr class="pcat"><td colspan="3">' + esc(c) + '</td></tr>' + list.map(p => {
+        const st = PSTATUS[p.status] || [p.status, ''];
+        const armed = S.forceArm === p.name;
+        const act = p.status === 'patched' ? '<button class="btn sm" data-undo="' + esc(p.name) + '">Undo</button>'
+          : p.status === 'original' ? '<button class="btn sm go" data-apply="' + esc(p.name) + '">Apply</button>'
+          : p.status === 'mismatch' ? '<button class="btn sm' + (armed ? ' warn' : '') + '" data-force="' + esc(p.name) + '">' + (armed ? 'Click again to apply anyway' : 'Apply anyway…') + '</button>' : '';
+        return '<tr class="prow' + (S.patchSel === p.name ? ' on' : '') + '" data-psel="' + esc(p.name) + '"><td>' + esc(p.name) + '<div class="hint mono">0x' + esc(p.addr) + ' · ' + p.len + ' bytes</div></td><td><span class="badge ' + st[1] + '">' + st[0] + '</span></td><td class="act">' + act + '</td></tr>';
+      }).join('')).join('')
+    : '<tr><td colspan="3" class="hint">' + (P.xml ? 'No patches in this definition file.' : 'Choose a definition file with patches (bloblist tables).') + '</td></tr>';
+  const detail = sel
+    ? '<div class="card"><div class="card-h">' + esc(sel.name) + '</div>' +
+        '<div class="kv"><span>Address</span><b>0x' + esc(sel.addr) + '</b></div><div class="kv"><span>Length</span><b>' + sel.len + ' bytes</b></div>' +
+        '<div class="sect">Original bytes</div><div class="hex">' + esc(sel.original || '—') + '</div>' +
+        '<div class="sect">Patched bytes</div><div class="hex">' + esc(sel.patched || '—') + '</div>' +
+        '<div class="sect">In this ROM now</div><div class="hex">' + esc(sel.current || '—') + '</div></div>'
+    : '<div class="card"><div class="hint">Select a patch to see its bytes.</div></div>';
+  return '<div class="setup"><div class="setup-inner">' +
+    '<div class="col-main">' +
+      '<h1>Patcher</h1><p class="lead">Apply or undo the patches in a definition file on a ROM file (.bin). Nothing is written to the ECU here: flash the saved ROM with ECUFlash.</p>' +
+      '<div class="card"><div class="card-h"><span class="num">1</span>Files</div>' +
+        '<div class="filerow"><span class="lbl">Definition (XML)</span><span class="fpath" title="' + esc(P.xml) + '">' + esc(baseName(P.xml) || 'None chosen') + '</span><button class="btn" id="bPXml">Choose…</button></div>' +
+        '<div class="filerow"><span class="lbl">ROM file</span><span class="fpath" title="' + esc(P.rom) + '">' + esc(P.rom ? baseName(P.rom) + ' (' + P.romSize + ' bytes)' : 'None chosen') + '</span><button class="btn" id="bPRom">Choose…</button></div>' +
+      '</div>' +
+      '<div class="card"><div class="card-h"><span class="num">2</span>Patches <small>' + P.patches.length + '</small></div><table class="ptable">' + rows + '</table></div>' +
+      '<div class="card"><div class="card-h"><span class="num">3</span>Save' + (P.dirty ? '<span class="bad">Unsaved changes</span>' : (P.rom ? '<span class="ok">No unsaved changes</span>' : '')) + '</div>' +
+        '<div class="row">' +
+          '<button class="btn go" id="bPSaveAs"' + (P.rom ? '' : ' disabled') + '>Save as…</button>' +
+          '<button class="btn' + (S.overwriteArm ? ' warn' : '') + '" id="bPSave"' + (P.dirty ? '' : ' disabled') + '>' + (S.overwriteArm ? 'Click again to overwrite' : 'Save over the original') + '</button>' +
+          '<button class="btn" id="bPRevert"' + (P.dirty ? '' : ' disabled') + '>Discard changes</button>' +
+        '</div><div class="hint">Save as… keeps your original ROM file untouched.</div></div>' +
+    '</div>' +
+    '<div class="col-side">' + detail + '</div>' +
+  '</div></div>';
+}
+function bindPatcher() {
+  const P = S.patcher;
+  const on = (id, f) => { const e = document.getElementById(id); if (e) e.onclick = f; };
+  const pick = (cmd, args) => invoke(cmd, args).catch(e => { addLog('warn', String(e)); return null; });
+  on('bPXml', async () => { const p = await pick('pick_open', { title: 'Choose a definition file', filter: 'Definition files', exts: ['xml'], start: 'xml' }); if (p) send({ cmd: 'patcherLoad', xml: p }); });
+  on('bPRom', async () => { const p = await pick('pick_open', { title: 'Choose a ROM file', filter: 'ROM files', exts: ['bin', 'hex'], start: dirName(P.rom) }); if (p) send({ cmd: 'patcherLoad', rom: p }); });
+  on('bPSaveAs', async () => {
+    const name = baseName(P.rom).replace(/\.bin$/i, '') + '_patched.bin';
+    const p = await pick('pick_save', { title: 'Save the patched ROM', filter: 'ROM files', exts: ['bin'], name, dir: dirName(P.rom) });
+    if (p) send({ cmd: 'patcherSave', path: p });
+  });
+  on('bPSave', () => {
+    if (!S.overwriteArm) {
+      S.overwriteArm = true; renderPage();
+      setTimeout(() => { if (S.overwriteArm) { S.overwriteArm = false; if (S.tab === 'patcher') renderPage(); } }, 3000);
+      return;
+    }
+    S.overwriteArm = false; send({ cmd: 'patcherSave' });
+  });
+  on('bPRevert', () => send({ cmd: 'patcherRevert' }));
+  $$('#page [data-apply]').forEach(b => b.onclick = e => { e.stopPropagation(); send({ cmd: 'patcherApply', names: [b.dataset.apply] }); });
+  $$('#page [data-undo]').forEach(b => b.onclick = e => { e.stopPropagation(); send({ cmd: 'patcherUndo', names: [b.dataset.undo] }); });
+  $$('#page [data-force]').forEach(b => b.onclick = e => {
+    e.stopPropagation();
+    const n = b.dataset.force;
+    if (S.forceArm !== n) { S.forceArm = n; renderPage(); return; }
+    S.forceArm = null; send({ cmd: 'patcherApply', names: [n], force: true });
+  });
+  $$('#page [data-psel]').forEach(tr => tr.onclick = () => { S.patchSel = tr.dataset.psel; renderPage(); });
 }
 
 // ------------------------------------------------------------------ start
