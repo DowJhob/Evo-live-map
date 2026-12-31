@@ -4,6 +4,7 @@
 #include <QDebug>
 #include <QSerialPort>
 #include <QSerialPortInfo>
+#include <QElapsedTimer>
 #include "src/libs/ftdi.h"
 #include "comm-device-interface.h"
 
@@ -30,6 +31,8 @@ private:
     char in_buf[4096];
     char out_buf[4096];
     void low_baud_sender(uint baudRate, byte value);
+    int readBlocking(char *dst, int len, int timeoutMs);   // waits for data; returns bytes actually read
+    static int ioTimeoutMs(int len) { return 300 + 2 * len; } // ~0.64 ms/byte at 15625 baud + ECU response margin
 
     bool ISO9141();
     bool ISO15765();
