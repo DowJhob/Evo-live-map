@@ -8,6 +8,8 @@ ecuManagerWidget::ecuManagerWidget(MainWindow *parent, ecu *ECU, commDevicesCont
     a_start_action = addAction( QIcon( ":ico/connect.png" ), "Connect ECU", this, &ecuManagerWidget::start_stop_Action);
     a_start_action->setToolTip("Click to connect to / disconnect from the ECU (the wideband has its own Start button)");
     a_start_action->setDisabled(true);
+    if (QWidget *b = widgetForAction(a_start_action))
+        b->setObjectName("connectButton");
     addSeparator();
     a_ramReset = addAction(QIcon( ":ico/Memory-Freer-icon.png" ), "RAM refresh", ECU, &ecu::RAMreset);
     a_ramReset->setDisabled(true);
