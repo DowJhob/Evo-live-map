@@ -1,0 +1,17 @@
+[package]
+name = "evo-live-map"
+version = "0.1.0"
+description = "Evo Live Map - live RAM tuning for Mitsubishi ECUs"
+edition = "2021"
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = [] }
+
+[profile.release]
+opt-level = "s"
+lto = true
+codegen-units = 1
+strip = true
