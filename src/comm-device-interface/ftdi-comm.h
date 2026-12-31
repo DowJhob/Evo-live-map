@@ -3,6 +3,7 @@
 
 #include <QDebug>
 #include <QTimer>
+#include <QElapsedTimer>
 #include "src/libs/ftdi.h"
 #include "comm-device-interface.h"
 
@@ -28,6 +29,10 @@ private:
     char in_buf[4096];
     char out_buf[4096];
     void low_baud_sender(uint baudRate, byte value);
+    int readBlocking(char *dst, int len, int timeoutMs);   // waits for data; returns bytes actually read
+    static int ioTimeoutMs(int len) { return 500 + 6 * len; } // the jcsbanks ECU handler streams far slower than line rate
+    int echoMode = -1;          // -1 unknown, 0 adapter does not echo, 1 adapter echoes
+    QByteArray pending;         // reply bytes that arrived while we were checking for echo
 
     bool ISO9141();
     bool ISO15765();
