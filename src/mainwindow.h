@@ -43,6 +43,7 @@ public:
     ~MainWindow();
     explicit MainWindow(QWidget *parent = nullptr, ecu *ECU = nullptr);
     void setECUmanager(QToolBar *_ecuManager);
+    void setSetupWidget(QWidget *w);          // adapter / ECU / wideband settings shown on the Connect & Setup tab
     static QListWidget *systemLog;
 
 protected:
@@ -71,6 +72,8 @@ private:
     hexEditor hexEdit;
     Patcher patcher;
     QToolBar *loggerWidgetBar = nullptr;
+    QWidget *setupPage = nullptr;             // Connect & Setup tab
+    QWidget *setupWgt = nullptr;              // owned by ecuManagerWidget, only shown here
 
 signals:
     void _exit();
