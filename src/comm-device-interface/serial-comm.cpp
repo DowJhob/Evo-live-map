@@ -122,9 +122,11 @@ return true;
 
 QByteArray serial_comm::read(uint lenght)
 {
-    if (lenght > sizeof(in_buf))
+    const bool clipped = lenght > sizeof(in_buf);
+    if (clipped)
         lenght = sizeof(in_buf);
     int got = readBlocking(in_buf, (int)lenght, ioTimeoutMs((int)lenght));
+    lastReadOk = !clipped && got >= (int)lenght;
     if (got < (int)lenght)
     {
         qDebug() << "serial_comm::read timeout: wanted" << lenght << "got" << got;

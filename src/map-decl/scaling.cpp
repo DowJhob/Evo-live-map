@@ -30,8 +30,8 @@ void Scaling::fromXML(const QDomElement &el)
     {
         format = el.attribute("format");
         increment = el.attribute("inc").toFloat(nullptr);
-        min = el.attribute("min").toInt(nullptr);
-        max = el.attribute("max").toInt(nullptr);
+        min = el.attribute("min").toDouble(nullptr);
+        max = el.attribute("max").toDouble(nullptr);
         toexpr = el.attribute("toexpr");
         frexpr = el.attribute("frexpr");
         if (el.attribute("endian") == "big")

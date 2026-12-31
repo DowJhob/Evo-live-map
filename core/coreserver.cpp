@@ -2,6 +2,7 @@
 
 #include <QJsonDocument>
 #include <QMutex>
+#include <QThread>
 #include <QMutexLocker>
 #include <QDateTime>
 #include <QDir>
@@ -192,12 +193,30 @@ void CoreServer::handleLine(const QString &line)
         const int col = m.value("col").toInt(-1);
         if (row < 0 || row >= Y || col < 0 || col >= X)
             return;
-        const double value = m.value("value").toDouble();
+        const double value = m.value("value").toDouble(std::numeric_limits<double>::quiet_NaN());
+        const Scaling &sc = decl->rom_scaling;
+        auto refuse = [&](const QString &why) {
+            qWarning().noquote() << why;
+            send(QJsonObject{ { "type", "cellWritten" }, { "map", mi }, { "row", row }, { "col", col }, { "ok", false } });
+        };
+        if (!std::isfinite(value))
+            return refuse("Not written: the value is not a number.");
+        if (sc.max > sc.min && (value < sc.min || value > sc.max))
+            return refuse(QString("Not written: %1 is outside %2 to %3 for %4.").arg(value).arg(sc.min).arg(sc.max).arg(decl->Name));
         const int offset = decl->swapxy ? col * Y + row : row * X + col;
         offsetMemory buff(&decl->rom_scaling, float(value));
+        if (buff.isEmpty())
+            return refuse(QString("Not written: %1 can't be stored in %2 (outside its storage range).").arg(value).arg(decl->Name));
         buff.addr = decl->addr + quint64(offset) * quint64(decl->rom_scaling.getElementSize());
-        QMetaObject::invokeMethod(ECU, [this, buff]() { ECU->updateRAM(buff); }, Qt::QueuedConnection);
-        send(QJsonObject{ { "type", "cellWritten" }, { "map", mi }, { "row", row }, { "col", col }, { "value", value } });
+        // The value the ECU will hold after rounding to the storage type.
+        offsetMemory enc = buff;
+        const double stored = double(enc.toFloat(&decl->rom_scaling));
+        // The write runs on the ECU thread, is gated and read back there; the UI only shows it once confirmed.
+        QMetaObject::invokeMethod(ECU, [this, buff, mi, row, col, stored]() {
+            const bool ok = ECU->updateRAM(buff);
+            CoreServer::send(QJsonObject{ { "type", "cellWritten" }, { "map", mi }, { "row", row }, { "col", col },
+                                          { "ok", ok }, { "value", stored } });
+        }, Qt::QueuedConnection);
     }
     else if (cmd == "resetRam")
     {
@@ -207,11 +226,15 @@ void CoreServer::handleLine(const QString &line)
         QMetaObject::invokeMethod(ECU, [this]() {
             ECU->stopLog();
             ECU->RAMreset();
+            QThread::msleep(300);             // give the ECU time to copy the ROM maps back into RAM
             QVector<Map*> order;
             const QJsonArray items = readMaps(&order);
-            CoreServer::send(QJsonObject{ { "type", "maps" }, { "items", items }, { "mut", mutNames() }, { "reset", true } });
             ECU->startLog();
-            qInfo().noquote() << "RAM maps reset to the ROM values.";
+            QMetaObject::invokeMethod(this, [this, order, items]() {
+                maps = order;
+                send(QJsonObject{ { "type", "maps" }, { "items", items }, { "mut", mutNames() }, { "reset", true } });
+                qInfo().noquote() << "RAM maps reset to the ROM values.";
+            }, Qt::QueuedConnection);
         }, Qt::QueuedConnection);
     }
     else if (cmd == "loggerStart")
@@ -954,6 +977,8 @@ QJsonArray CoreServer::readMaps(QVector<Map*> *order)
             continue;
         decl->elements = decl->X_axis.elements * decl->Y_axis.elements;
         mapDefinition *d = ECU->getMap(decl);
+        if (!d)                                   // did not arrive in full: left out (getMap says why)
+            continue;
         const int X = qMax(1, decl->X_axis.elements);
         const int Y = qMax(1, decl->Y_axis.elements);
 
@@ -1045,12 +1070,19 @@ void CoreServer::onConnected(bool state)
         sendLogChannels();
         return;
     }
-    QVector<Map*> order;
-    const QJsonArray items = readMaps(&order);
-    maps = order;
-    send(QJsonObject{ { "type", "maps" }, { "items", items }, { "mut", mutNames() } });
-    QMetaObject::invokeMethod(ECU, [this]() { ECU->startLog(); }, Qt::QueuedConnection);
-    prepareMutTable();
+    // Map reads talk to the ECU, so they run on the ECU thread like every other ECU access.
+    QMetaObject::invokeMethod(ECU, [this]() {
+        QVector<Map*> order;
+        const QJsonArray items = readMaps(&order);
+        ECU->startLog();
+        QMetaObject::invokeMethod(this, [this, order, items]() {
+            if (!connected)
+                return;
+            maps = order;
+            send(QJsonObject{ { "type", "maps" }, { "items", items }, { "mut", mutNames() } });
+            prepareMutTable();
+        }, Qt::QueuedConnection);
+    }, Qt::QueuedConnection);
 }
 
 void CoreServer::onLive(QVector<float> v)

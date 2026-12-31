@@ -164,7 +164,8 @@ void mapManager::_connect(bool state)
         // переберем все описания таблиц
         for ( Map *tab : qAsConst(_ecu->ecuDef.RAMtables) )
         {
-            createMap( _ecu->getMap(tab) );
+            if (mapDefinition *d = _ecu->getMap(tab))     // null when the ECU did not answer in time
+                createMap(d);
         }
         emit mapCreated();
     }

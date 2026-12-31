@@ -31,8 +31,8 @@ public:
     QString frexpr;
     QString format;
     bool endian = false;
-    int min = 0;
-    int max = 0;
+    double min = 0;                         // from the definition file; often fractional (0.68, 2.7)
+    double max = 0;
     float increment = 0;
 
     void fromXML(const QDomElement &el);

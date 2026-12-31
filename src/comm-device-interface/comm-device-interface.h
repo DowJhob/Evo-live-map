@@ -23,6 +23,10 @@ public:
     unsigned long _readTimeout = 2000;
     unsigned long writeTimeout = 2000;
 
+    // false when the last read() did not get every byte it asked for (the rest is zero padding):
+    // callers must not use that data.
+    bool lastReadOk = true;
+
     explicit comm_device_interface(QObject *parent, QString dllName = nullptr, QString DeviceDesc = "", QString DeviceUniqueID = "");
     virtual ~comm_device_interface();
 

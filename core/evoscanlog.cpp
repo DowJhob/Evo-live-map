@@ -21,7 +21,7 @@ static QString jsFor(QString e, QStringList *deps)
     if (e.isEmpty())
         e = "x";
     e.replace(QRegularExpression("\\bx\\s+bit\\s+(\\d+)", QRegularExpression::CaseInsensitiveOption), "(((x) & \\1) ? 1 : 0)");
-    const QRegularExpression ref("\\[([^\\]\"]+)\\]");
+    const QRegularExpression ref("\\[([^\\]\"\\\\]+)\\]");
     auto it = ref.globalMatch(e);
     while (it.hasNext())
     {
@@ -30,6 +30,12 @@ static QString jsFor(QString e, QStringList *deps)
             deps->append(n);
     }
     e.replace(ref, "v[\"\\1\"]");
+    // Only plain arithmetic may run: numbers, x, + - * / %, brackets, ?: and & (from "x bit N"),
+    // and [References]. Anything else (names, calls, loops) is refused, so a file can't run code.
+    QString check = e;
+    check.remove(QRegularExpression("v\\[\"[^\"]*\"\\]"));
+    if (!QRegularExpression("^[0-9x.+\\-*/%()\\s?:&]*$").match(check).hasMatch())
+        return QString();
     return "(function (x, v) { return (" + e + "); })";
 }
 
@@ -134,8 +140,11 @@ bool EvoScanSet::load(const QStringList &paths, QString *messages)
                     skipped << c.display;
                 continue;
             }
-            c.fn = js.evaluate(jsFor(c.eval, &c.deps));
-            if (c.fn.isError() || !c.fn.isCallable())
+            const QString src = jsFor(c.eval, &c.deps);
+            c.fn = src.isEmpty() ? QJSValue() : js.evaluate(src);
+            if (src.isEmpty())
+                *messages += QString("%1: formula \"%2\" is not plain arithmetic; the raw value is logged instead.\n").arg(c.display, c.eval);
+            else if (c.fn.isError() || !c.fn.isCallable())
             {
                 *messages += QString("%1: formula \"%2\" not understood; the raw value is logged instead.\n").arg(c.display, c.eval);
                 c.fn = QJSValue();

@@ -105,7 +105,14 @@ table.mt { border-collapse: separate; border-spacing: 2px; font-family: var(--mo
 .mt td { padding: 4px 3px; text-align: center; border-radius: 3px; color: #F4F6F8; min-width: 34px; cursor: cell; white-space: nowrap; }
 .mt td.ed { box-shadow: inset 0 -3px 0 var(--amber); }
 .mt td.lv { outline: 2px solid var(--teal); outline-offset: -2px; font-weight: 700; }
-.mt td.sel { outline: 2px solid var(--amber); outline-offset: -2px; }
+.mt td.sel { outline: 1px solid var(--amber); outline-offset: -1px; filter: brightness(1.25); }
+.mt td.cur { outline: 2px solid var(--amber); outline-offset: -2px; }
+.mt td.pd { font-style: italic; opacity: 0.75; }                  /* sent, waiting for the ECU to confirm */
+.mt { user-select: none; }
+.mt th[data-xc], .mt th[data-yr], .mt th.corner { cursor: pointer; }
+.stepc { display: inline-flex; align-items: center; gap: 4px; font-size: 11px; color: var(--dim); white-space: nowrap; }
+.stepc input { width: 52px; height: 24px; min-height: 0; padding: 0 4px; font: 11px var(--mono); text-align: right; }
+.stepc select { height: 24px; min-height: 0; padding: 0 2px; font-size: 11px; }
 .mt th.lvh { color: var(--teal); font-weight: 700; }
 .mt td input { width: 100%; min-width: 40px; height: 20px; min-height: 0; padding: 0 2px; font: inherit; text-align: center; border-radius: 3px; border: 1px solid var(--amber); background: var(--bg); color: var(--text); }
 .strip { display: flex; flex-wrap: wrap; gap: 6px 20px; align-items: center; padding: 8px 16px; background: var(--panel); border-top: 1px solid var(--line); font-family: var(--mono); font-size: 12px; min-height: 40px; }

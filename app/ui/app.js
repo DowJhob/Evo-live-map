@@ -38,7 +38,11 @@ const S = {
   popped: new Set(),
   layout: store.get('layout', 'auto'),
   edited: {},
-  sel: null,
+  sel: null,                 // cursor cell { map, row, col }
+  anchor: null,              // corner a Shift-selection grows from
+  selKeys: new Set(),        // every selected cell (row * cols + col) of the cursor's map
+  pend: {},                  // map index -> Map(cell key -> { v: last value sent, n: replies still due })
+  steps: store.get('steps', {}),   // map name -> { v, mode: 'abs' | 'pct' }
   editing: false,
   logs: [], showTech: store.get('showTech', false),
   wb: Object.assign({ source: 'ecu', preset: 'aem1', a0: 10, a5: 20, port: '', proto: 'aem' }, store.get('wb', {})),
@@ -318,7 +322,8 @@ function liveHtml() {
       '<div class="help"><b>How to edit live</b>' +
         '<div>1. Tick maps to show them. The pop-out button opens one in its own window.</div>' +
         '<div>2. The <span class="k-teal">teal</span> cell is where the engine is now.</div>' +
-        '<div>3. Click a cell, type a value, press Enter. It goes to the ECU\'s RAM at once. PgUp / PgDn step the value.</div>' +
+        '<div>3. Click a cell, type a value, press Enter. It goes to the ECU\'s RAM at once. PgUp / PgDn step the value by the Step set on the map (Shift: ten steps).</div>' +
+        '<div>To change an area: drag across cells, Shift+click or Shift+arrows to extend, Ctrl+click to add single cells, click a row or column header for a whole line, Ctrl+A for the whole map. PgUp / PgDn then step every selected cell. Typing a value sets them all; start with + to add (+0.5 or +-2), * to multiply (*1.05) or / to divide.</div>' +
         '<div>4. An <span class="k-amber">amber</span> bar marks cells you changed. RAM is lost at key-off: copy final values into your ROM in ECUFlash.</div>' +
       '</div></div>' +
     '<div class="work">' + work + '</div>';
@@ -328,7 +333,7 @@ function paneHtml(i) {
   const tools = POPOUT ? '' :
     '<button class="ib" data-pop="' + i + '" title="Pop out to its own window" aria-label="Pop out to its own window">' + I_POP + '</button>' +
     '<button class="ib" data-close="' + i + '" title="Close" aria-label="Close map">' + I_X + '</button>';
-  return '<div class="pane" data-map="' + i + '"><div class="pane-h"><span class="ttl" title="' + esc(m.name) + '">' + esc(m.name) + '</span><span class="cat2">' + esc(m.category) + '</span><span class="live" id="lv-' + i + '"></span>' + tools + '</div>' +
+  return '<div class="pane" data-map="' + i + '"><div class="pane-h"><span class="ttl" title="' + esc(m.name) + '">' + esc(m.name) + '</span><span class="cat2">' + esc(m.category) + '</span><span class="live" id="lv-' + i + '"></span>' + stepControlHtml(i) + tools + '</div>' +
     '<div class="scroll"><table class="mt" id="mt-' + i + '">' + tableHtml(m, i) + '</table></div></div>';
 }
 function tableHtml(m, i) {
@@ -338,7 +343,8 @@ function tableHtml(m, i) {
     h += '<tr><th class="rh" data-yr="' + r + '">' + (m.rows > 1 ? fmt(m.y[r], m.yFormat) : '') + '</th>';
     for (let c = 0; c < m.cols; c++) {
       const k = r * m.cols + c, v = m.cells[k];
-      h += '<td data-r="' + r + '" data-c="' + c + '"' + (ed.has(k) ? ' class="ed"' : '') + ' style="background:' + cellBg(m, v) + '">' + fmt(v, m.format) + '</td>';
+      const pv = cellValue(i, k), cls = [ed.has(k) ? 'ed' : '', isSelected(i, r, c) ? 'sel' : '', S.sel && S.sel.map === i && S.sel.row === r && S.sel.col === c ? 'cur' : '', pv !== v ? 'pd' : ''].filter(Boolean).join(' ');
+      h += '<td data-r="' + r + '" data-c="' + c + '"' + (cls ? ' class="' + cls + '"' : '') + ' style="background:' + cellBg(m, pv) + '">' + fmt(pv, m.format) + '</td>';
     }
     h += '</tr>';
   }
@@ -360,14 +366,30 @@ function bindLive() {
 }
 function bindTables() {
   $$('table.mt').forEach(tb => {
+    const map = +tb.id.slice(3);
     tb.addEventListener('mousedown', e => {
-      const td = e.target.closest('td');
-      if (!td || td.querySelector('input')) return;
-      select(+tb.id.slice(3), +td.dataset.r, +td.dataset.c);
+      if (e.button !== 0) return;
+      const th = e.target.closest('th'), td = e.target.closest('td');
+      if (td && td.querySelector('input')) return;
+      e.preventDefault();                       // no text selection while dragging
+      if (th) { selectHeader(map, th, e.shiftKey); return; }
+      if (!td) return;
+      const r = +td.dataset.r, c = +td.dataset.c;
+      if (e.ctrlKey || e.metaKey) toggleCell(map, r, c);
+      else if (e.shiftKey && S.anchor && S.anchor.map === map) selectRect(map, S.anchor.row, S.anchor.col, r, c);
+      else { select(map, r, c); dragFrom = { map, row: r, col: c }; }
+    });
+    tb.addEventListener('mouseover', e => {
+      if (!dragFrom || dragFrom.map !== map || !(e.buttons & 1)) return;
+      const td = e.target.closest('td'); if (!td) return;
+      selectRect(map, dragFrom.row, dragFrom.col, +td.dataset.r, +td.dataset.c);
     });
     tb.addEventListener('dblclick', e => { if (e.target.closest('td')) startEdit(); });
   });
+  $$('[data-step]').forEach(inp => bindStep(+inp.dataset.step));
 }
+let dragFrom = null;
+document.addEventListener('mouseup', () => { dragFrom = null; });
 function popOut(i) {
   S.popped.add(i);
   invoke('open_map_window', { index: i, title: S.maps[i].name + ' · Evo Live Map' }).catch(err => {
@@ -388,23 +410,108 @@ function placeholderHtml(tab) {
 
 // ------------------------------------------------------------------ cells: select, edit, write
 
+function clearSel() { S.sel = null; S.anchor = null; S.selKeys = new Set(); S.pend = {}; }
 function cellTd(sel) {
   const tb = document.getElementById('mt-' + sel.map);
   return tb && tb.querySelector('td[data-r="' + sel.row + '"][data-c="' + sel.col + '"]');
 }
-function select(map, row, col) {
-  if (S.editing) commitEdit();
-  if (S.sel) { const o = cellTd(S.sel); if (o) o.classList.remove('sel'); }
-  S.sel = { map, row, col };
-  const td = cellTd(S.sel);
-  if (td) { td.classList.add('sel'); td.scrollIntoView({ block: 'nearest', inline: 'nearest' }); }
+function isSelected(map, row, col) {
+  if (!S.sel || S.sel.map !== map) return false;
+  return S.selKeys.has(row * S.maps[map].cols + col);
 }
+// Redraws the selection marks of one map (or of the old and new map when the cursor moves between maps).
+function paintSel(maps) {
+  for (const map of new Set(maps)) {
+    const tb = document.getElementById('mt-' + map); if (!tb) continue;
+    tb.querySelectorAll('td.sel, td.cur').forEach(td => td.classList.remove('sel', 'cur'));
+    if (!S.sel || S.sel.map !== map) continue;
+    const cols = S.maps[map].cols;
+    for (const k of S.selKeys) {
+      const td = tb.querySelector('td[data-r="' + Math.floor(k / cols) + '"][data-c="' + (k % cols) + '"]');
+      if (td) td.classList.add('sel');
+    }
+    const cur = cellTd(S.sel);
+    if (cur) cur.classList.add('cur');
+  }
+}
+function setSel(map, row, col, keys, keepAnchor) {
+  if (S.editing) commitEdit();
+  const old = S.sel ? S.sel.map : map;
+  S.sel = { map, row, col };
+  if (!keepAnchor || !S.anchor || S.anchor.map !== map) S.anchor = { map, row, col };
+  S.selKeys = keys;
+  paintSel([old, map]);
+  const td = cellTd(S.sel);
+  if (td) td.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+}
+function select(map, row, col) {
+  setSel(map, row, col, new Set([row * S.maps[map].cols + col]), false);
+}
+function rectKeys(map, r0, c0, r1, c1) {
+  const cols = S.maps[map].cols, keys = new Set();
+  for (let r = Math.min(r0, r1); r <= Math.max(r0, r1); r++)
+    for (let c = Math.min(c0, c1); c <= Math.max(c0, c1); c++) keys.add(r * cols + c);
+  return keys;
+}
+function selectRect(map, r0, c0, r1, c1) {
+  setSel(map, r1, c1, rectKeys(map, r0, c0, r1, c1), true);
+  if (!S.anchor || S.anchor.map !== map || S.anchor.row !== r0 || S.anchor.col !== c0) S.anchor = { map, row: r0, col: c0 };
+}
+function toggleCell(map, row, col) {
+  const k = row * S.maps[map].cols + col;
+  const keys = S.sel && S.sel.map === map ? new Set(S.selKeys) : new Set();
+  if (keys.has(k) && keys.size > 1) keys.delete(k); else keys.add(k);
+  setSel(map, row, col, keys, false);
+}
+// A click on a column (axis) or row header selects that whole column or row; Shift adds to the selection.
+function selectHeader(map, th, add) {
+  const m = S.maps[map];
+  const keys = add && S.sel && S.sel.map === map ? new Set(S.selKeys) : new Set();
+  if (th.dataset.xc !== undefined) { const c = +th.dataset.xc; for (let r = 0; r < m.rows; r++) keys.add(r * m.cols + c); setSel(map, 0, c, keys, false); }
+  else if (th.dataset.yr !== undefined) { const r = +th.dataset.yr; for (let c = 0; c < m.cols; c++) keys.add(r * m.cols + c); setSel(map, r, 0, keys, false); }
+  else if (th.classList.contains('corner')) selectRect(map, 0, 0, m.rows - 1, m.cols - 1);
+}
+
+// ---- step size per map: the definition file's step by default, or a value / percentage set on the map
+function defaultStep(m) { return m.inc > 0 ? m.inc : Math.pow(10, -decimals(m.format)); }
+function stepOf(m) {
+  const s = S.steps[m.name];
+  if (s && isFinite(s.v) && s.v > 0) return { v: s.v, mode: s.mode === 'pct' ? 'pct' : 'abs' };
+  return { v: defaultStep(m), mode: 'abs' };
+}
+function saveStep(m, st) { S.steps[m.name] = st; store.set('steps', S.steps); }
+function stepControlHtml(i) {
+  const m = S.maps[i], st = stepOf(m);
+  return '<span class="stepc" id="stepc-' + i + '" title="How much PgUp / PgDn change the selected cells. Shift+PgUp / PgDn: ten steps.">Step' +
+    '<input data-step="' + i + '" type="text" inputmode="decimal" aria-label="Step size for ' + esc(m.name) + '" value="' + esc(String(st.v)) + '">' +
+    '<select data-stepmode="' + i + '" aria-label="Step unit">' + opt('abs', '± value', st.mode === 'abs') + opt('pct', '%', st.mode === 'pct') + '</select></span>';
+}
+function bindStep(i) {
+  const inp = document.querySelector('[data-step="' + i + '"]'), sel = document.querySelector('[data-stepmode="' + i + '"]');
+  if (inp) inp.onchange = () => {
+    const m = S.maps[i], st = stepOf(m), v = parseFloat(String(inp.value).replace(',', '.'));
+    if (isFinite(v) && v > 0) st.v = v; else inp.value = st.v;
+    saveStep(m, st);
+  };
+  if (inp) inp.onkeydown = e => { if (e.key === 'Enter') { e.preventDefault(); inp.blur(); } };
+  if (sel) sel.onchange = () => {
+    const m = S.maps[i], st = stepOf(m);
+    st.mode = sel.value === 'pct' ? 'pct' : 'abs';
+    st.v = st.mode === 'pct' ? 1 : defaultStep(m);
+    saveStep(m, st);
+    const el = document.getElementById('stepc-' + i);
+    if (el) { el.outerHTML = stepControlHtml(i); bindStep(i); }
+  };
+}
+
+// ---- editing
 function startEdit(seed) {
   if (!S.sel || !S.connected || S.editing) return;
   const td = cellTd(S.sel); if (!td) return;
   const m = S.maps[S.sel.map], k = S.sel.row * m.cols + S.sel.col;
   S.editing = true;
-  td.innerHTML = '<input type="text" inputmode="decimal" aria-label="New value" value="' + esc(seed !== undefined ? seed : fmt(m.cells[k], m.format)) + '">';
+  const n = S.selKeys.size;
+  td.innerHTML = '<input type="text" inputmode="decimal" aria-label="' + (n > 1 ? 'New value for ' + n + ' cells (+x adds, *x multiplies, /x divides)' : 'New value') + '" value="' + esc(seed !== undefined ? seed : fmt(cellValue(S.sel.map, k), m.format)) + '">';
   const inp = td.querySelector('input');
   inp.focus();
   if (seed === undefined) inp.select(); else inp.setSelectionRange(inp.value.length, inp.value.length);
@@ -412,7 +519,7 @@ function startEdit(seed) {
     e.stopPropagation();
     if (e.key === 'Enter') { e.preventDefault(); commitEdit(); }
     else if (e.key === 'Escape') { e.preventDefault(); cancelEdit(); }
-    else if (e.key === 'Tab') { e.preventDefault(); commitEdit(); moveSel(0, e.shiftKey ? -1 : 1); }
+    else if (e.key === 'Tab') { e.preventDefault(); commitEdit(); moveSel(0, e.shiftKey ? -1 : 1, false); }
   });
   inp.addEventListener('blur', () => { if (S.editing) commitEdit(); });
 }
@@ -421,60 +528,106 @@ function commitEdit() {
   if (!S.editing) return;
   S.editing = false;
   const td = cellTd(S.sel), inp = td && td.querySelector('input');
-  const raw = inp ? inp.value.trim().replace(',', '.') : '';
+  const raw = inp ? inp.value.trim().replace(/,/g, '.') : '';
   const { map, row, col } = S.sel;
   refreshCell(map, row, col);
   if (raw === '') return;
-  const v = parseFloat(raw);
-  if (!isFinite(v)) { addLog('warn', '"' + raw + '" is not a number.'); return; }
-  const m = S.maps[map];
-  if (v === m.cells[row * m.cols + col]) return;
-  writeCell(map, row, col, v);
+  // "+x" adds, "*x" multiplies, "/x" divides; anything else is the new value.
+  const op = /^[+*/]/.test(raw) ? raw[0] : '=';
+  const v = parseFloat(op === '=' ? raw : raw.slice(1));
+  if (!isFinite(v) || (op === '/' && v === 0)) { addLog('warn', '"' + raw + '" is not a number.'); return; }
+  const f = op === '+' ? (x => x + v) : op === '*' ? (x => x * v) : op === '/' ? (x => x / v) : (() => v);
+  applyToSelection(map, f, false);
+}
+// Value of a cell as last sent (if a write is on its way), else as confirmed by the ECU.
+function cellValue(map, k) {
+  const p = S.pend[map];
+  return p && p.has(k) ? p.get(k).v : S.maps[map].cells[k];
+}
+// Applies f to every selected cell. Out-of-range results are refused (typed values) or held at the
+// definition file's limit (stepping), so a step never goes past min / max.
+function applyToSelection(map, f, clamp) {
+  const m = S.maps[map]; if (!m || !S.connected) return;
+  const ranged = m.max > m.min;
+  let sent = 0, held = 0, refused = 0;
+  const keys = S.sel && S.sel.map === map ? [...S.selKeys] : [];
+  for (const k of keys) {
+    const old = cellValue(map, k);
+    let v = +Number(f(old)).toFixed(6);
+    if (!isFinite(v)) { refused++; continue; }
+    if (ranged && (v < m.min || v > m.max)) {
+      if (!clamp) { refused++; continue; }
+      v = Math.max(m.min, Math.min(m.max, v)); held++;
+    }
+    if (v === old) continue;
+    writeCell(map, Math.floor(k / m.cols), k % m.cols, v);
+    sent++;
+  }
+  if (refused) addLog('warn', refused + (refused === 1 ? ' cell was' : ' cells were') + ' not written: outside the range for ' + m.name + ' (' + m.min + ' to ' + m.max + ').');
+  if (held) addLog('info', held + (held === 1 ? ' cell is' : ' cells are') + ' held at the limit of ' + m.name + ' (' + m.min + ' to ' + m.max + ').');
+  return sent;
 }
 function writeCell(map, row, col, v) {
-  const m = S.maps[map];
-  if (m.max > m.min && (v < m.min || v > m.max)) { addLog('warn', v + ' is outside the range for ' + m.name + ' (' + m.min + ' to ' + m.max + '). Not written.'); return; }
+  const m = S.maps[map], k = row * m.cols + col;
+  const pm = S.pend[map] || (S.pend[map] = new Map()), e = pm.get(k);
+  pm.set(k, { v, n: (e ? e.n : 0) + 1 });
   send({ cmd: 'writeCell', map, row, col, value: v });
+  refreshCell(map, row, col);
 }
 function refreshCell(map, row, col) {
   const m = S.maps[map], tb = document.getElementById('mt-' + map); if (!m || !tb) return;
   const td = tb.querySelector('td[data-r="' + row + '"][data-c="' + col + '"]'); if (!td) return;
-  const k = row * m.cols + col;
-  td.textContent = fmt(m.cells[k], m.format);
-  td.style.background = cellBg(m, m.cells[k]);
+  const k = row * m.cols + col, pending = !!(S.pend[map] && S.pend[map].has(k)), v = cellValue(map, k);
+  td.textContent = fmt(v, m.format);
+  td.style.background = cellBg(m, v);
   td.classList.toggle('ed', !!(S.edited[map] && S.edited[map].has(k)));
+  td.classList.toggle('pd', pending);
   td.classList.toggle('lv', m._lr === row && m._lc === col);
-  td.classList.toggle('sel', !!S.sel && S.sel.map === map && S.sel.row === row && S.sel.col === col);
+  td.classList.toggle('sel', isSelected(map, row, col));
+  td.classList.toggle('cur', !!S.sel && S.sel.map === map && S.sel.row === row && S.sel.col === col);
 }
-function moveSel(dr, dc) {
+function moveSel(dr, dc, extend) {
   if (!S.sel) return;
   const m = S.maps[S.sel.map];
-  select(S.sel.map, Math.max(0, Math.min(m.rows - 1, S.sel.row + dr)), Math.max(0, Math.min(m.cols - 1, S.sel.col + dc)));
+  const r = Math.max(0, Math.min(m.rows - 1, S.sel.row + dr)), c = Math.max(0, Math.min(m.cols - 1, S.sel.col + dc));
+  if (extend && S.anchor && S.anchor.map === S.sel.map) selectRect(S.sel.map, S.anchor.row, S.anchor.col, r, c);
+  else select(S.sel.map, r, c);
 }
-function step(dir) {
+function step(dir, times) {
   if (!S.sel || !S.connected) return;
-  const m = S.maps[S.sel.map], k = S.sel.row * m.cols + S.sel.col;
-  const inc = m.inc > 0 ? m.inc : Math.pow(10, -decimals(m.format));
-  writeCell(S.sel.map, S.sel.row, S.sel.col, +(m.cells[k] + dir * inc).toFixed(6));
+  const m = S.maps[S.sel.map], st = stepOf(m), n = dir * (times || 1);
+  const f = st.mode === 'pct' ? (x => x * Math.pow(1 + st.v / 100, n)) : (x => x + n * st.v);
+  applyToSelection(S.sel.map, f, true);
 }
 document.addEventListener('keydown', e => {
   if (S.editing || !S.sel || (S.tab !== 'live' && !POPOUT)) return;
   if (e.target && /^(INPUT|SELECT|TEXTAREA)$/.test(e.target.tagName)) return;
-  const k = e.key;
-  if (k === 'ArrowUp') moveSel(-1, 0);
-  else if (k === 'ArrowDown') moveSel(1, 0);
-  else if (k === 'ArrowLeft') moveSel(0, -1);
-  else if (k === 'ArrowRight') moveSel(0, 1);
+  const k = e.key, sh = e.shiftKey;
+  if (k === 'ArrowUp') moveSel(-1, 0, sh);
+  else if (k === 'ArrowDown') moveSel(1, 0, sh);
+  else if (k === 'ArrowLeft') moveSel(0, -1, sh);
+  else if (k === 'ArrowRight') moveSel(0, 1, sh);
   else if (k === 'Enter' || k === 'F2') startEdit();
-  else if (k === 'PageUp') step(1);
-  else if (k === 'PageDown') step(-1);
-  else if (/^[0-9.\-]$/.test(k)) startEdit(k);
+  else if (k === 'PageUp') step(1, sh ? 10 : 1);
+  else if (k === 'PageDown') step(-1, sh ? 10 : 1);
+  else if (k === 'Escape') select(S.sel.map, S.sel.row, S.sel.col);
+  else if ((e.ctrlKey || e.metaKey) && (k === 'a' || k === 'A')) { const m = S.maps[S.sel.map]; selectRect(S.sel.map, 0, 0, m.rows - 1, m.cols - 1); }
+  else if (!e.ctrlKey && !e.metaKey && !e.altKey && /^[0-9.\-+*/]$/.test(k)) startEdit(k);
   else return;
   e.preventDefault();
 });
 function onCellWritten(p) {
   const m = S.maps[p.map]; if (!m) return;
   const k = p.row * m.cols + p.col;
+  // One reply comes back per write, in order. The cell shows the newest value sent until every reply is in.
+  const pend = S.pend[p.map], e = pend && pend.get(k);
+  if (e && --e.n <= 0) pend.delete(k);
+  if (p.ok === false) {
+    // Refused or not confirmed by a read-back: the cell keeps the last value the ECU confirmed.
+    if (pend) pend.delete(k);
+    refreshCell(p.map, p.row, p.col);
+    return;
+  }
   m.cells[k] = p.value;
   m._lo = Math.min(m._lo, p.value); m._hi = Math.max(m._hi, p.value);
   editedSet(p.map).add(k);
@@ -605,7 +758,7 @@ function onStatus(msg) {
   const was = S.connected;
   S.connected = !!msg.connected; S.connecting = false; S.failed = !!msg.failed;
   if (msg.romId) S.romId = msg.romId;
-  if (!S.connected) { S.live = []; if (was) { S.maps = []; S.sel = null; } }
+  if (!S.connected) { S.live = []; if (was) { S.maps = []; clearSel(); } }
   if (POPOUT) { renderPopout(); return; }
   if (S.failed) addLog('warn', 'Could not connect. Check that the ignition is ON and the cable is seated, then see the messages above.');
   if (!S.connected && was) { S.popped.clear(); addLog('info', 'Disconnected from the ECU.'); }
@@ -615,7 +768,7 @@ function onStatus(msg) {
 }
 function onMaps(msg) {
   S.maps = msg.items || []; S.maps.forEach(prep); S.mut = msg.mut || {};
-  S.edited = {}; S.sel = null;
+  S.edited = {}; clearSel();
   if (POPOUT) { renderPopout(); return; }
   if (msg.reset) addLog('info', 'Live maps reloaded from the ECU.');
   const names = S.maps.map(m => m.name);

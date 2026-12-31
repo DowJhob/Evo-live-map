@@ -35,6 +35,9 @@ public:
 
     QMap<ecuModelType, QString> *getAvailModels();
 
+    // true when [addr, addr + size) lies inside one live (RAM) map of the loaded definition file
+    bool writeAllowed(quint32 addr, int size) const;
+
 public slots:
     void setSelectedECUcommDevice(comm_device_interface *DevComm);
 
@@ -48,7 +51,7 @@ public slots:
     void startLog();
     void stopLog();
 
-    void updateRAM(offsetMemory memory);
+    bool updateRAM(offsetMemory memory);       // false when refused or not confirmed by a read-back
 
     void RAMreset();
 

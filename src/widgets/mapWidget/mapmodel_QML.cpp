@@ -207,8 +207,11 @@ void mapModelQ::c_updateRAM(float value, const QModelIndex &index)
 
 void mapModelQ::logReady(QVector<float> scaledValue)
 {
-    float x = scaledValue[declaration->X_axis.ram_mut_number];
-    float y = scaledValue.at(declaration->Y_axis.ram_mut_number);
+    const int xi = declaration->X_axis.ram_mut_number, yi = declaration->Y_axis.ram_mut_number;
+    if (xi < 0 || xi >= scaledValue.size() || yi < 0 || yi >= scaledValue.size())
+        return;                           // RAM_mut_number does not fit the live block of this definition file
+    float x = scaledValue[xi];
+    float y = scaledValue.at(yi);
     tracer_calc( x,  y);
 }
 

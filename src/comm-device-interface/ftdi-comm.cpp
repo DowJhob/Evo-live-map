@@ -138,9 +138,11 @@ bool FTDI_comm::setProgLine()
 
 QByteArray FTDI_comm::read(uint lenght)
 {
-    if (lenght > sizeof(in_buf))
+    const bool clipped = lenght > sizeof(in_buf);
+    if (clipped)
         lenght = sizeof(in_buf);
     int got = readBlocking(in_buf, (int)lenght, ioTimeoutMs((int)lenght));
+    lastReadOk = !clipped && got >= (int)lenght;
     if (got < (int)lenght)
     {
         qWarning().noquote() << QString("ECU reply timed out: expected %1 bytes, received %2").arg(lenght).arg(got);

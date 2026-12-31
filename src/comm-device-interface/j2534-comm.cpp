@@ -90,6 +90,7 @@ bool j2534_comm::close()
 QByteArray j2534_comm::read(uint readTimeout)
 {
     QByteArray a;
+    lastReadOk = true;                    // callers compare the size they asked for
     //QElapsedTimer tt;
     NumMsgs = 1;
     rx_msg.m_rxStatus = 0;

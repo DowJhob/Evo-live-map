@@ -19,7 +19,8 @@ return QByteArray();
 
 QByteArray evoX_DMA::directDMAread(quint32 addr, int lenght)
 {
-
+    Q_UNUSED(addr) Q_UNUSED(lenght)
+    return QByteArray();                  // not implemented: an empty read, never garbage
 }
 
 void evoX_DMA::directDMAwrite(quint32 addr, char *buf, int lenght)

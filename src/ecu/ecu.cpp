@@ -199,15 +199,59 @@ void ecu::stopLog()
     selectedDMAproto->stopLog();
 }
 
-void ecu::updateRAM(offsetMemory memory)
+bool ecu::writeAllowed(quint32 addr, int size) const
 {
-    //    qDebug() << "=========== ecu::updateRAM ================ sender()->thread:" << sender()->thread();
+    if (size <= 0)
+        return false;
+    for (Map *m : ecuDef.RAMtables)
+    {
+        if (!m || m->addr == 0)
+            continue;
+        const quint64 start = m->addr, end = start + quint64(qMax(0, m->byteSize()));
+        if (addr >= start && quint64(addr) + quint64(size) <= end)
+            return true;
+    }
+    return false;
+}
 
+// Every live-map write goes through here. It must convert cleanly, land inside a live map of the
+// definition file, and read back the same; otherwise it is refused or reported.
+bool ecu::updateRAM(offsetMemory memory)
+{
+    if (!selectedDMAproto)
+        return false;
+    const int size = memory.size();
+    if (size <= 0 || size > 256)
+    {
+        qWarning().noquote() << "Live map write refused: the value can't be stored in this map (outside its storage range).";
+        return false;
+    }
+    if (!writeAllowed(quint32(memory.addr), size))
+    {
+        qWarning().noquote() << QString("Live map write refused: 0x%1 (%2 bytes) is not inside a live map of the definition file.")
+                                    .arg(QString::number(memory.addr, 16).toUpper()).arg(size);
+        return false;
+    }
     selectedDMAproto->updateRAM(memory);
+    const QByteArray back = selectedDMAproto->directDMAread(quint32(memory.addr), size);
+    if (back != QByteArray(memory))
+    {
+        qWarning().noquote() << QString("The ECU did not confirm the write at 0x%1: read back %2, expected %3.")
+                                    .arg(QString::number(memory.addr, 16).toUpper(),
+                                         back.isEmpty() ? QString("nothing") : QString(back.toHex(' ').toUpper()),
+                                         QString(QByteArray(memory).toHex(' ').toUpper()));
+        return false;
+    }
+    return true;
 }
 
 void ecu::RAMreset()
 {
+    if (!ecuDef.ramMut.DEAD_var)
+    {
+        qWarning().noquote() << "Reset RAM refused: the definition file has no varDEAD address.";
+        return;
+    }
     selectedDMAproto->RAMreset(ecuDef.ramMut.DEAD_var, 0);
     // DMAproto->RAMreset(ecu_model->ecuDef.ramMut.DEAD_var, 0);
 }
@@ -224,6 +268,15 @@ mapDefinition *ecu::getMap(Map *declMap)
     if(declMap->Y_axis.addr != 0)
         defMap->Y_axis = selectedDMAproto->directDMAread(declMap->Y_axis.addr, declMap->Y_axis.byteSize());
     defMap->Map = selectedDMAproto->directDMAread(declMap->addr, declMap->byteSize());
+    // A map, or an axis, that did not arrive in full is left out, so it can't be shown or edited from wrong data.
+    if (declMap->byteSize() <= 0 || defMap->Map.size() != declMap->byteSize()
+        || (declMap->X_axis.addr != 0 && defMap->X_axis.size() != declMap->X_axis.byteSize())
+        || (declMap->Y_axis.addr != 0 && defMap->Y_axis.size() != declMap->Y_axis.byteSize()))
+    {
+        qWarning().noquote() << QString("Could not read '%1' from the ECU (no reply in time). It is left out; reconnect to try again.").arg(declMap->Name);
+        delete defMap;
+        return nullptr;
+    }
     //emit gettedMap(defMap);
     return defMap;
 }

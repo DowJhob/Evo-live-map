@@ -39,6 +39,11 @@ void pollHelper::poll2()
 {
     //    qDebug() << "pollHelper::poll" << parent_proto->ramMut->byteSize << parent_proto->ramMut->addr;
     offsetMemory a = parent_proto->indirectDMAread(parent_proto->ramMut->addr, parent_proto->ramMut->byteSize);
+    if (a.size() != parent_proto->ramMut->byteSize)
+    {
+        pollTimer->start();               // timed out: skip this sample, keep the last good values
+        return;
+    }
     for(int i = 0; i < parent_proto->ramMut->size(); i++)
     {
         parent_proto->ramMut->scaledValue[i] = a.toFloatOffset( &(*parent_proto->ramMut)[i].scaling, parent_proto->ramMut->at(i).offset );

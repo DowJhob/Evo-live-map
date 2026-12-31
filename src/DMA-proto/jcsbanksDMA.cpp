@@ -46,7 +46,10 @@ QByteArray jcsbanksDMA::indirectDMAread(quint32 addr, int lenght)
     //QByteArray a = (*devComm)->read(lenght);
     //qDebug() << "jcsbanksDMA::directDMAread" << a.toHex(':');
     //return a;
-    return (p_devComm)->read(lenght);
+    QByteArray a = (p_devComm)->read(lenght);
+    if (!p_devComm->lastReadOk || a.size() != lenght)
+        return QByteArray();              // no reply in time: never hand on zero-padded data
+    return a;
 }
 
 QByteArray jcsbanksDMA::directDMAread(quint32 addr, int lenght)
@@ -54,7 +57,10 @@ QByteArray jcsbanksDMA::directDMAread(quint32 addr, int lenght)
     //qDebug() << "jcsbanksDMA::directDMAread";
     sendDMAcomand(0xE1, addr, lenght, nullptr);
     //qDebug() << "jcsbanksDMA::directDMAread2";
-    return (p_devComm)->read(lenght);
+    QByteArray a = (p_devComm)->read(lenght);
+    if (!p_devComm->lastReadOk || a.size() != lenght)
+        return QByteArray();              // no reply in time: never hand on zero-padded data
+    return a;
 }
 
 void jcsbanksDMA::directDMAwrite(quint32 addr, char* buf, int lenght)
@@ -123,6 +129,11 @@ void jcsbanksDMA::setLogRate(int freqRate)
 void jcsbanksDMA::poll()
 {
     offsetMemory a = indirectDMAread(ramMut->addr, ramMut->byteSize);
+    if (a.size() != ramMut->byteSize)
+    {
+        emit _poll();                     // timed out: skip this sample, keep the last good values
+        return;
+    }
     for(int i = 0; i < ramMut->size(); i++)
     {
         ramMut->scaledValue[i] = a.toFloatOffset( &(*ramMut)[i].scaling, ramMut->at(i).offset );
@@ -136,6 +147,11 @@ void jcsbanksDMA::poll()
 
 void jcsbanksDMA::sendDMAcomand(char command, unsigned long addr, unsigned long count, char *buf)
 {
+    if (buf != nullptr && count > 1024)
+    {
+        qWarning().noquote() << "DMA write refused: too many bytes in one write.";
+        return;
+    }
     //int subcount =0;
     (p_devComm)->p_out_buff[0] = command;
     (p_devComm)->write( 1 );
