@@ -7,6 +7,8 @@ mapView::mapView(Map *declaration):declaration(declaration)
     setEditTriggers(QAbstractItemView::SelectedClicked|QAbstractItemView::EditKeyPressed);
 
     setSortingEnabled(false);
+    setItemDelegate(new mapCellDelegate(this));
+    setShowGrid(false);
     //setUpdatesEnabled(false);
     setUpdatesEnabled(true);
     ////------------------- сохраняем текущее положение для след расчета -------------------------------------------
