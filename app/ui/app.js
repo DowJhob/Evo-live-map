@@ -41,7 +41,9 @@ const S = {
   sel: null,
   editing: false,
   logs: [], showTech: store.get('showTech', false),
-  wb: Object.assign({ source: 'ecu', preset: 'aem1', a0: 10, a5: 20 }, store.get('wb', {})),
+  wb: Object.assign({ source: 'ecu', preset: 'aem1', a0: 10, a5: 20, port: '', proto: 'aem' }, store.get('wb', {})),
+  wbv: { state: 'stopped', text: '', afr: null, lambda: null, status: -1, statusText: '', fresh: false },
+  wbPorts: [], wbOp20: false, whist: [],
   resetArmed: false,
   logger: { recording: false, path: '', rows: 0, seconds: 0 },
   chartSel: store.get('chartSel', []),
@@ -116,6 +118,42 @@ function wbIndex() {
   for (const [n, name] of Object.entries(S.mut)) if (/o2\s*sensor\s*2|wide\s*band|wbo2/i.test(name)) return +n;
   return -1;
 }
+// A wideband read by the app itself (serial controller or the OpenPort 2.0 jack), not through the ECU.
+const WB_PROTOS = { aem: 'AEM (9600 baud, text)', innovate: 'Innovate MTS (LC-1, LC-2, MTX-L)', plx: 'PLX iMFD (SM-AFR)' };
+function wbExternal() { return S.wb.source === 'serial' || S.wb.source === 'op20'; }
+function wbLabel() { return S.wb.source === 'op20' ? 'OpenPort 2.0 jack' : (S.wb.port || 'serial') + ' · ' + ({ aem: 'AEM', innovate: 'Innovate', plx: 'PLX' }[S.wb.proto] || ''); }
+function wbAfrText() {
+  const w = S.wbv;
+  if (!w.fresh) return '--';
+  if (w.status !== 0) return w.status === 1 ? 'warm' : w.status === 5 ? 'air' : 'err';
+  return w.afr === null || w.afr === undefined ? '--' : Number(w.afr).toFixed(1);
+}
+function applyWb() {
+  if (!S.coreAlive || POPOUT) return;
+  if (S.wb.source === 'serial') send({ cmd: 'wbStart', source: 'serial', port: S.wb.port, proto: S.wb.proto });
+  else if (S.wb.source === 'op20') send({ cmd: 'wbStart', source: 'op20', proto: 'innovate' });
+  else send({ cmd: 'wbStop' });
+}
+function wbStatusText() {
+  const w = S.wbv;
+  if (!wbExternal()) return '';
+  if (w.state === 'running' && w.fresh && w.status === 0) return 'Reading: ' + Number(w.afr).toFixed(2) + ' AFR · lambda ' + Number(w.lambda).toFixed(3);
+  if (w.state === 'running' && w.fresh && w.statusText) return 'Controller: ' + w.statusText;
+  return w.text || (w.state === 'running' ? 'Waiting for data…' : 'Not running.');
+}
+function onWideband(msg) {
+  const was = S.wbv.state;
+  S.wbv = msg;
+  if (msg.fresh && msg.status === 0 && msg.afr !== null) {
+    const now = performance.now() / 1000;
+    S.whist.push({ t: now, v: { afr: msg.afr, lambda: msg.lambda } });
+    while (S.whist.length && now - S.whist[0].t > HIST_S) S.whist.shift();
+  }
+  const a = document.getElementById('afrVal'); if (a && wbExternal()) a.textContent = wbAfrText();
+  const s = document.getElementById('wbStatus'); if (s) { s.textContent = wbStatusText(); s.className = 'hint ' + (msg.state === 'error' || msg.state === 'nodata' ? 'bad' : msg.state === 'running' && msg.fresh ? 'ok' : ''); }
+  const l = document.getElementById('lvWb'); if (l) l.textContent = wbAfrText();
+  if (was !== msg.state && S.tab === 'logger') renderPage();
+}
 function wbRange() { const p = WB_PRESETS[S.wb.preset]; return p && p.a0 !== undefined ? [p.a0, p.a5] : [+S.wb.a0, +S.wb.a5]; }
 
 function renderBar() {
@@ -127,7 +165,7 @@ function renderBar() {
       '<div class="pill"><span class="dot ' + dot + '"></span><span title="' + esc(text) + '">' + esc(text) + '</span></div>' +
       '<button class="btn' + (S.resetArmed ? ' warn' : '') + '" id="bReset"' + (S.connected ? '' : ' disabled') + ' title="Puts the live maps back to the values in the ROM">' + (S.resetArmed ? 'Click again to reset' : 'Reset RAM to ROM') + '</button>' +
       '<span class="spacer"></span>' +
-      '<div class="afr"' + (wbIndex() >= 0 ? '' : ' hidden') + '><span>AFR · ECU wideband</span><b id="afrVal">--</b></div>' +
+      '<div class="afr"' + (wbIndex() >= 0 || wbExternal() ? '' : ' hidden') + '><span>' + (wbExternal() ? 'AFR · ' + esc(wbLabel()) : 'AFR · ECU wideband') + '</span><b id="afrVal">' + (wbExternal() ? wbAfrText() : '--') + '</b></div>' +
     '</div>';
   $('#bConnect').onclick = toggleConnect;
   $('#bReset').onclick = resetRam;
@@ -190,13 +228,7 @@ function connectHtml() {
         '<label class="f">ECU type<select id="selModel"' + lock + '>' + models + '</select></label>' +
         '<label class="f">RAM patch in the ROM<select id="selProto"' + lock + '>' + protos + '</select></label>' +
       '</div></div>' +
-      '<div class="card"><div class="card-h"><span class="num">3</span>Wideband <small>(optional)</small></div><div class="grid">' +
-        '<label class="f">Source<select id="selWbSrc">' + opt('ecu', 'From the ECU (rear O2 input)', S.wb.source === 'ecu') + opt('none', 'None', S.wb.source === 'none') + '</select></label>' +
-        '<label class="f">Controller<select id="selWbPreset"' + (S.wb.source === 'ecu' ? '' : ' disabled') + '>' + presets + '</select></label>' +
-        '</div><div class="grid"' + (custom ? '' : ' hidden') + '>' +
-        '<label class="f">AFR at 0 V<input type="number" step="0.01" id="wbA0" value="' + esc(S.wb.a0) + '"></label>' +
-        '<label class="f">AFR at 5 V<input type="number" step="0.01" id="wbA5" value="' + esc(S.wb.a5) + '"></label>' +
-        '</div><div class="hint">Reads the wideband wired to the ECU\'s rear O2 input (the O2Sensor2 live value). It starts and stops with the ECU connection.</div></div>' +
+      '<div class="card"><div class="card-h"><span class="num">3</span>Wideband <small>(optional)</small></div>' + wbCardHtml(presets, custom) + '</div>' +
       '<button class="btn ' + (S.connected ? 'stop' : 'go') + ' big" id="bConnect2"' + (canConnect() ? '' : ' disabled') + '>' + connectLabel() + '</button>' +
     '</div>' +
     '<div class="col-side">' +
@@ -204,12 +236,43 @@ function connectHtml() {
       '<div class="log" id="log" role="log" aria-live="polite"></div>' +
     '</div></div></div>';
 }
+function wbCardHtml(presets, custom) {
+  const src = S.wb.source;
+  const srcSel = '<label class="f">Source<select id="selWbSrc">' +
+    opt('ecu', 'From the ECU (rear O2 input)', src === 'ecu') +
+    opt('serial', 'Wideband controller on a serial / USB port', src === 'serial') +
+    opt('op20', 'OpenPort 2.0 wideband jack (Innovate)', src === 'op20') +
+    opt('none', 'None', src === 'none') + '</select></label>';
+  if (src === 'ecu')
+    return '<div class="grid">' + srcSel + '<label class="f">Controller<select id="selWbPreset">' + presets + '</select></label></div>' +
+      '<div class="grid"' + (custom ? '' : ' hidden') + '>' +
+        '<label class="f">AFR at 0 V<input type="number" step="0.01" id="wbA0" value="' + esc(S.wb.a0) + '"></label>' +
+        '<label class="f">AFR at 5 V<input type="number" step="0.01" id="wbA5" value="' + esc(S.wb.a5) + '"></label></div>' +
+      '<div class="hint">Reads the wideband wired to the ECU\'s rear O2 input (the O2Sensor2 live value). It starts and stops with the ECU connection.</div>';
+  if (src === 'serial') {
+    const ports = S.wbPorts.some(p => p.port === S.wb.port) || !S.wb.port ? S.wbPorts : [{ port: S.wb.port, label: S.wb.port + ' (not connected)' }].concat(S.wbPorts);
+    return '<div class="grid">' + srcSel +
+        '<label class="f">Protocol<select id="selWbProto">' + Object.entries(WB_PROTOS).map(([k, l]) => opt(k, l, S.wb.proto === k)).join('') + '</select></label></div>' +
+      '<div class="row"><label class="f grow">Port<select id="selWbPort">' + (ports.length ? (S.wb.port ? '' : opt('', 'Choose the port…', true)) + ports.map(p => opt(p.port, p.label, p.port === S.wb.port)).join('') : opt('', 'No serial ports found', true)) + '</select></label>' +
+        '<button class="btn" id="bWbPorts" title="Look for serial ports again">Refresh</button></div>' +
+      '<div class="hint" id="wbStatus">' + esc(wbStatusText()) + '</div>' +
+      '<div class="hint">Read by this app, logged as its own AFR column, like EvoScan\'s serial wideband. AEM: the gauge\'s blue serial wire (9600 baud). Innovate: the MTS serial out (19200). PLX: needs PLX\'s own USB cable (its 3.3 V signal is not RS-232).</div>';
+  }
+  if (src === 'op20')
+    return '<div class="grid">' + srcSel + '<div></div></div>' +
+      '<div class="hint" id="wbStatus">' + esc(wbStatusText()) + '</div>' +
+      '<div class="hint">Innovate MTS controllers (LC-1, LC-2, MTX-L) plugged into the OpenPort 2.0\'s 2.5 mm jack. Choose the OpenPort 2.0 as the adapter in step 1. ' + (S.wbOp20 ? 'An OpenPort 2.0 is selected.' : 'The selected adapter is not an OpenPort 2.0 (the OpenPort 1.3 has no jack).') + '</div>';
+  return '<div class="grid">' + srcSel + '<div></div></div><div class="hint">No wideband. Logs and the AFR readout leave it out.</div>';
+}
 function bindConnect() {
   const on = (id, ev, f) => { const e = document.getElementById(id); if (e) e.addEventListener(ev, f); };
   on('selDev', 'change', e => selectDevice(+e.target.value));
   on('selModel', 'change', e => { S.modelId = +e.target.value; store.set('modelId', S.modelId); S.protos = []; send({ cmd: 'setModel', id: S.modelId }); });
   on('selProto', 'change', e => { S.protoId = +e.target.value; store.set('protoId', S.protoId); send({ cmd: 'setProto', id: S.protoId }); });
-  on('selWbSrc', 'change', e => { S.wb.source = e.target.value; saveWb(true); });
+  on('selWbSrc', 'change', e => { S.wb.source = e.target.value; saveWb(true); if (S.wb.source === 'serial') send({ cmd: 'wbPorts' }); applyWb(); });
+  on('selWbProto', 'change', e => { S.wb.proto = e.target.value; saveWb(false); applyWb(); });
+  on('selWbPort', 'change', e => { S.wb.port = e.target.value; saveWb(false); applyWb(); });
+  on('bWbPorts', 'click', () => send({ cmd: 'wbPorts' }));
   on('selWbPreset', 'change', e => { S.wb.preset = e.target.value; saveWb(true); });
   on('wbA0', 'change', e => { S.wb.a0 = +e.target.value; saveWb(false); });
   on('wbA5', 'change', e => { S.wb.a5 = +e.target.value; saveWb(false); });
@@ -218,6 +281,7 @@ function bindConnect() {
 }
 function saveWb(rerender) { store.set('wb', S.wb); renderBar(); if (rerender) renderPage(); }
 function selectDevice(i) {
+  setTimeout(() => send({ cmd: 'wbPorts' }), 300);
   if (i < 0 || i >= S.devices.length) return;
   S.deviceIndex = i; S.deviceId = S.devices[i].id; store.set('deviceId', S.deviceId);
   send({ cmd: 'selectDevice', index: i });
@@ -454,7 +518,8 @@ function updateLive(force) {
       '<span class="note">' + (ed ? ed + ' cell' + (ed > 1 ? 's' : '') + ' changed in RAM this session' : '') + '</span>';
   }
   const afr = document.getElementById('afrVal');
-  if (afr) {
+  if (afr && wbExternal()) afr.textContent = wbAfrText();
+  else if (afr) {
     const wi = wbIndex();
     if (wi >= 0 && wi < v.length) { const [a0, a5] = wbRange(); const volts = Math.max(0, Math.min(5, v[wi])); afr.textContent = (a0 + (a5 - a0) * volts / 5).toFixed(1); }
     else afr.textContent = '--';
@@ -479,6 +544,8 @@ function onCore(payload) {
       if (S.models.length && !S.models.some(m => m.id === S.modelId)) S.modelId = S.models[0].id;
       send({ cmd: 'setModel', id: S.modelId });
       send({ cmd: 'logFiles' });
+      send({ cmd: 'wbPorts' });
+      applyWb();
       S.lmon = S.tab === 'logger'; send({ cmd: 'logMonitor', on: S.lmon });
       renderBar(); if (S.tab === 'connect') renderPage();
       break;
@@ -512,6 +579,12 @@ function onCore(payload) {
     case 'log': if (!POPOUT) addLog(msg.level, msg.text); break;
     case 'logChannels': if (!POPOUT) onLogChannels(msg); break;
     case 'logValues': if (!POPOUT) onLogValues(msg); break;
+    case 'wideband': if (!POPOUT) onWideband(msg); break;
+    case 'wbPorts':
+      if (POPOUT) break;
+      S.wbPorts = msg.items || []; S.wbOp20 = !!msg.op20;
+      if (S.tab === 'connect' && !document.activeElement?.matches?.('select')) renderPage();
+      break;
     case 'coreExit':
       S.coreAlive = false; S.connected = false; S.connecting = false;
       if (!POPOUT) { addLog('warn', 'livemap-core stopped. Restart the app to reconnect.'); renderBar(); }
@@ -590,6 +663,7 @@ function fmtVal(v) { return v === null || v === undefined || !isFinite(v) ? '--'
 function chartId(k) { return 'k' + Array.from(k).map(c => c.charCodeAt(0).toString(36)).join(''); }
 // Chart keys: 'es:<LogReference>' for EvoScan channels, 'ram:<n>' for the live RAM values.
 function chartInfo(k) {
+  if (k === 'wb:afr') return wbExternal() ? { name: 'Wideband AFR · ' + wbLabel(), unit: 'AFR', hist: S.whist, get: v => v.afr } : null;
   if (k.startsWith('es:')) {
     const ref = k.slice(3), c = S.lc.items.find(i => i.ref === ref);
     return c ? { name: c.name, unit: c.unit, hist: S.ehist, get: v => v[ref] } : null;
@@ -599,6 +673,7 @@ function chartInfo(k) {
 }
 function evoDefaultFile() {
   const f = S.lc.found || [];
+  if (S.modelId === 1) return f.find(p => /EvoX Mode23 USA\.xml$/i.test(p)) || f.find(p => /EvoX Mode23/i.test(p)) || '';
   return f.find(p => /MUTII EFI\.xml$/i.test(p)) || f.find(p => /MUTII/i.test(p)) || '';
 }
 function onLogChannels(msg) {
@@ -643,7 +718,7 @@ function evoListHtml() {
   return items.map(i => {
     const k = 'es:' + i.ref, id = chartId(k);
     const tip = i.name + ' · MUT ' + i.id + (i.addr ? ' → ' + i.addr : '') + (i.eval ? ' · ' + i.eval : '') + (i.notes ? '\n\n' + i.notes : '');
-    return '<div class="chan" title="' + esc(tip) + '"><label><input type="checkbox" data-es="' + esc(i.ref) + '"' + (i.on ? ' checked' : '') + lock + '>' +
+    return '<div class="chan' + (i.ok === false ? ' off' : '') + '" title="' + esc(tip + (i.ok === false ? '\n\nNot readable now: ' + (i.kind === 'mode23' ? 'connect to the ECU.' : 'this ROM\'s MUT table is unknown.') : '')) + '"><label><input type="checkbox" data-es="' + esc(i.ref) + '"' + (i.on ? ' checked' : '') + lock + '>' +
       '<span class="nm">' + esc(i.name) + '</span><span class="mid">' + esc(i.id) + '</span></label>' +
       '<span class="po" id="ev-' + id + '">' + fmtVal(S.lv[i.ref]) + '</span><span class="un">' + esc(i.unit) + '</span>' +
       '<button class="ib cb' + (S.charts.includes(k) ? ' on' : '') + '" data-chart="' + esc(k) + '" title="Chart" aria-label="Chart ' + esc(i.name) + '">' + I_CHART + '</button></div>';
@@ -652,7 +727,7 @@ function evoListHtml() {
 function loggerHtml() {
   const L = S.logger, lc = S.lc;
   const evoOn = lc.items.filter(i => i.on);
-  const ready = !!lc.mutTable;
+  const ready = !!lc.mutTable || (!!lc.evox && S.connected);
   const charts = S.charts.filter(k => chartInfo(k));
   const cards = charts.length
     ? charts.map(k => { const c = chartInfo(k), id = chartId(k); return '<div class="chart"><div class="chart-h"><b>' + esc(c.name) + '</b><span class="cv" id="cv-' + id + '">--</span><span class="cu">' + esc(c.unit) + '</span></div><canvas id="cc-' + id + '"></canvas></div>'; }).join('')
@@ -664,7 +739,8 @@ function loggerHtml() {
   const found = (lc.found || []).map(p => opt(p, baseName(p), lc.files[0] === p)).join('');
   const chips = lc.files.map((p, i) => '<span class="fchip" title="' + esc(p) + '">' + esc(baseName(p)) + '<button class="ib" data-rmfile="' + i + '" title="Remove" aria-label="Remove ' + esc(baseName(p)) + '">' + I_X + '</button></span>').join('');
   const lock = L.recording ? ' disabled' : '';
-  const table = lc.mutTable ? 'MUT table at 0x' + esc(lc.mutTable) + (lc.direct ? ' · direct reads' : '') + ' · ' + evoOn.length + ' of ' + lc.items.length + ' ticked'
+  const table = lc.evox ? (S.connected ? 'Evo X: Mode23 channels are read by address over CAN · ' + evoOn.length + ' of ' + lc.items.length + ' ticked' : 'Evo X: Mode23 channels are read by address once connected.')
+    : lc.mutTable ? 'MUT table at 0x' + esc(lc.mutTable) + (lc.direct ? ' · direct reads' : '') + ' · ' + evoOn.length + ' of ' + lc.items.length + ' ticked'
     : S.connected ? 'MUT table not found for this ROM: EvoScan channels cannot be read.' : 'The ROM\'s MUT table is checked when you connect.';
   const ram = mutList();
   return '<div class="side wide">' +
@@ -674,6 +750,7 @@ function loggerHtml() {
         '<div class="kv"><span>Time</span><b id="lgTime">' + fmtDur(L.seconds) + '</b></div>' +
         '<div class="kv"><span>Rows</span><b id="lgRows">' + L.rows + '</b></div>' +
         '<div class="kv"><span>Rate</span><b id="lgHz">--</b></div>' +
+        (wbExternal() ? '<div class="kv"><span>Wideband</span><b>' + (S.wbv.state === 'running' ? 'logged as WideBandAF' : 'not running') + '</b></div>' : '') +
         '<div class="kv col"><span>File</span><b class="path" id="lgPath">' + esc(L.path || 'Documents\\Evo Live Map\\Logs') + '</b></div>' +
         '<button class="btn" id="bOpenLog"' + (L.path ? '' : ' disabled') + '>Show in folder</button>' +
       '</div>' +
@@ -686,6 +763,7 @@ function loggerHtml() {
         '<div class="row"><input type="search" id="evoFilter" placeholder="Filter channels" value="' + esc(S.lcFilter) + '"><button class="btn sm" id="bEvoDef"' + lock + ' title="Tick the channels EvoScan logs by default">Defaults</button><button class="btn sm" id="bEvoNone"' + lock + '>None</button></div>' +
         '<div class="chans" id="evoList">' + evoListHtml() + '</div>' +
       '</div>' +
+      (wbExternal() ? '<div><div class="sect">Wideband</div><div class="chan"><label><span class="nm">AFR · ' + esc(wbLabel()) + '</span></label><span class="po" id="lvWb">' + wbAfrText() + '</span><span class="un">AFR</span><button class="ib cb' + (S.charts.includes('wb:afr') ? ' on' : '') + '" data-chart="wb:afr" title="Chart" aria-label="Chart the wideband">' + I_CHART + '</button></div></div>' : '') +
       '<div><div class="sect">Live RAM values</div>' + (ram.length
         ? ram.map(c => { const k = 'ram:' + c.n; return '<div class="chan"><label><span class="nm">' + esc(c.name) + '</span></label><span class="po" id="lvv-' + c.n + '"></span><span class="un"></span><button class="ib cb' + (S.charts.includes(k) ? ' on' : '') + '" data-chart="' + k + '" title="Chart" aria-label="Chart ' + esc(c.name) + '">' + I_CHART + '</button></div>'; }).join('')
         : '<div class="hint">These come from the definition file once connected.</div>') + '</div>' +

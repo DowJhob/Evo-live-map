@@ -178,3 +178,9 @@ pre.code { margin: 0 0 8px; padding: 10px; background: #0A0D11; border: 1px soli
 ul.tight { margin: 0 0 8px; padding-left: 18px; color: #C3CAD4; line-height: 1.45; }
 ul.tight li { margin: 2px 0; }
 .col-side .help-card { margin-top: 16px; }
+
+/* ---- Wideband source / Logger extras ---- */
+.row .grow { flex: 1; min-width: 0; }
+.hint.ok { color: #9AE6B4; }
+.hint.bad { color: #FEB2B2; }
+.chan.off { opacity: 0.55; }
