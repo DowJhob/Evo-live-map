@@ -286,6 +286,8 @@ void checkType(device *dev)
         // OpenPort 1.3 on the FTDI D2XX driver is a plain USB device: it is neither in the
         // Ports class nor in the FTDI interface class, so match it by USB VID/PID.
         dev->type =  deviceType::FTDI;
+        // It has no COM port / friendly name, so give it one or the drop-down entry is blank.
+        dev->PortName = "Tactrix OpenPort 1.3 (USB)";
     }
     else if (dev->classDev == GUID{0x219d0508, 0x57a8, 0x4ff5, {0x97, 0xa1, 0xbd, 0x86, 0x58, 0x7c, 0x6c, 0x7e}}) //||      // FTDI_D2XX_Device Class GUID
     //(dev.classDev == GUID{ 0x86e0d1e0, 0x8089, 0x11d0, {0x9c, 0xe4, 0x08, 0x00, 0x3e, 0x30, 0x1f, 0x73}}) ||            // FTDI_VCP_Device Class GUID
@@ -294,4 +296,15 @@ void checkType(device *dev)
     }
     else
         return;
+
+    // Never leave a recognised device without a name: the drop-down lists PortName.
+    if (dev->PortName.trimmed().isEmpty())
+    {
+        if (!dev->DeviceDesc.trimmed().isEmpty())
+            dev->PortName = dev->DeviceDesc.trimmed();
+        else if (!dev->Mfg.trimmed().isEmpty())
+            dev->PortName = dev->Mfg.trimmed() + " interface";
+        else
+            dev->PortName = "USB interface";
+    }
 }
