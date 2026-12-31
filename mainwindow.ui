@@ -11,7 +11,7 @@
    </rect>
   </property>
   <property name="sizePolicy">
-   <sizepolicy hsizetype="Minimum" vsizetype="Fixed">
+   <sizepolicy hsizetype="Preferred" vsizetype="Preferred">
     <horstretch>0</horstretch>
     <verstretch>0</verstretch>
    </sizepolicy>
@@ -20,12 +20,6 @@
    <size>
     <width>0</width>
     <height>0</height>
-   </size>
-  </property>
-  <property name="maximumSize">
-   <size>
-    <width>1400</width>
-    <height>800</height>
    </size>
   </property>
   <property name="baseSize">
@@ -51,12 +45,6 @@
     <size>
      <width>0</width>
      <height>0</height>
-    </size>
-   </property>
-   <property name="maximumSize">
-    <size>
-     <width>1400</width>
-     <height>1400</height>
     </size>
    </property>
    <property name="baseSize">
@@ -112,7 +100,7 @@
            </sizepolicy>
           </property>
           <property name="text">
-           <string> After pushing &quot;Start&quot; button program trying to connect controller
+           <string> After pushing &quot;Connect ECU&quot; program trying to connect controller
 using MUT protocol. In success, program reads calibration 
 numbers from controller's memory. By using calibration number, 
 program searching for xml file in home folder. The name of file 
