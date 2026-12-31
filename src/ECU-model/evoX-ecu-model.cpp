@@ -2,7 +2,7 @@
 
 evoX_ECUmodel::evoX_ECUmodel(QObject* parent)
 {
-    availProtos.insert(DMA_ProtoType::tephraX, "cap for tephra x");
+    availProtos.insert(DMA_ProtoType::tephraX, "Evo X over CAN: Mode23 reads, TephraX live tune writes");
 
     name = "EVO X ECU model";
     type = ecuModelType::EVO_X_ECU_Model;
