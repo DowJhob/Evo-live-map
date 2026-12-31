@@ -8,6 +8,7 @@
 #include <QBrush>
 #include <QColor>
 #include <QElapsedTimer>
+#include <QSet>
 //#include <qqml.h>
 
 
@@ -68,6 +69,10 @@ QVector<int> xxx{Qt::BackgroundRole};
     //============== tracer ====================
     Tracer_marker2 current_marker = {};
     Tracer_marker2 pred_marker = {};
+    bool traceActive = false;                  // live values have arrived
+    int liveRow = -1;                          // cell nearest to the engine's operating point
+    int liveCol = -1;
+    QSet<int> editedCells;                     // cells written to RAM this session
 
     QBrush background(int x, int y);
     void setBackground(int x, int y, QBrush color);
