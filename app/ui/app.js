@@ -596,7 +596,8 @@ function moveSel(dr, dc, extend) {
 function step(dir, times) {
   if (!S.sel || !S.connected) return;
   const m = S.maps[S.sel.map], st = stepOf(m), n = dir * (times || 1);
-  const f = st.mode === 'pct' ? (x => x * Math.pow(1 + st.v / 100, n)) : (x => x + n * st.v);
+  // A percent step is that percent of the current value: +5% of 20 is 21, -5% of 20 is 19.
+  const f = st.mode === 'pct' ? (x => x * (1 + n * st.v / 100)) : (x => x + n * st.v);
   applyToSelection(S.sel.map, f, true);
 }
 document.addEventListener('keydown', e => {
