@@ -65,6 +65,12 @@ public slots:
         commDevsMngrWgt.removeTactrix(cdWB);
     }
 
+    // Grey out the USB wideband section while the ECU wideband is in use
+    void setUsbWidebandEnabled(bool state)
+    {
+        commDevsMngrWgt.setEnabledWBcomm(state);
+    }
+
 private:
     QAction *a_start_action;
     QAction *a_ramReset;
