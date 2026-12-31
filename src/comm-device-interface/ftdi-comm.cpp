@@ -69,6 +69,8 @@ bool FTDI_comm::open()
         s = _ftdi->ftStatus = _ftdi->FT_SetTimeouts(_ftdi->ftHandle, 2000, 2500);
         s = _ftdi->ftStatus = _ftdi->FT_SetLatencyTimer(_ftdi->ftHandle, 1);
         s = _ftdi->ftStatus = _ftdi->FT_SetBaudRate(_ftdi->ftHandle, baudRate);
+        echoMode = -1;
+        pending.clear();
         qDebug() << " FT_Open" <<  s;
         //emit Log(" FT_Open status " + QString::number(s));
         return true;
@@ -91,19 +93,27 @@ bool FTDI_comm::close()
 bool FTDI_comm::five_baud_init()
 {
     qDebug() << "Five baud init";
+    _ftdi->FT_Purge(_ftdi->ftHandle, FT_PURGE_RX);
+    pending.clear();
     low_baud_sender(5, 0x00);                                 //5 baud, 0x00 ecu addr, 0x05 TCU?
+    _ftdi->FT_Purge(_ftdi->ftHandle, FT_PURGE_RX);            // drop bytes produced by the break toggling itself
 
-    //qDebug() << "Five baud init sended";
-    //QThread::msleep(300);                             // W1 60 - 300ms
-    //Get bytes waiting to be read
-    QByteArray a = read(4);
+    // MUT init reply is 3 bytes: 0x55 sync + 2 key bytes (Evo: 55 EF 85). Skip a leftover 0x00 if present.
+    int got = readBlocking(in_buf, 3, 2500);
+    if (got >= 1 && (uchar)in_buf[0] == 0x00)
+    {
+        memmove(in_buf, in_buf + 1, got - 1);
+        got--;
+        got += readBlocking(in_buf + got, 3 - got, 500);
+    }
+    QByteArray a( in_buf, got );
 
     QString aa = a.toHex(':');
 
     qDebug() << "FT_five_baud_ response size" << a.size() << "response" << aa;
     //emit Log("FT_five_baud_ response size " + QString::number(a.size())  + " / response " + aa);
 
-    if (a.size() < 4)
+    if (a.size() < 3 || (uchar)a.at(0) != 0x55)
     {
         qDebug() << "FT five_baud failed";
         //emit Log("FT_ five_baud failed: ");
@@ -125,33 +135,84 @@ bool FTDI_comm::setProgLine()
 
 QByteArray FTDI_comm::read(uint lenght)
 {
-    //Get bytes waiting to be read
-//    DWORD FT_RxQ_Bytes;
-//    do
-//    {
-//        _ftdi->FT_GetQueueStatus(_ftdi->ftHandle, &FT_RxQ_Bytes);
-//        //qDebug() << "OP13::read2" << FT_RxQ_Bytes;
-//    }
-//    while ((FT_RxQ_Bytes < lenght) && timeout);
-
-    ulong Reads;
-    //_ftdi->FT_Read(_ftdi->ftHandle, in_buf, FT_RxQ_Bytes, &Reads);
-    _ftdi->FT_Read(_ftdi->ftHandle, in_buf, lenght, &Reads);
-
-
-    //QByteArray a = QByteArray( (char*)in_buf, Reads);
-    QByteArray a = QByteArray( (char*)in_buf, lenght);
-//    qDebug() << "Readed bytes " << a.toHex(':') << Reads << endl;
-    return a;
+    if (lenght > sizeof(in_buf))
+        lenght = sizeof(in_buf);
+    int got = readBlocking(in_buf, (int)lenght, ioTimeoutMs((int)lenght));
+    if (got < (int)lenght)
+    {
+        qDebug() << "FTDI_comm::read timeout: wanted" << lenght << "got" << got;
+        memset(in_buf + got, 0, lenght - got);   // callers index the buffer without bounds checks
+    }
+    return QByteArray( (char*)in_buf, lenght);
 }
 
 void FTDI_comm::write(int lenght)
 {
-    ulong Reads;
-    _ftdi->FT_Write(_ftdi->ftHandle, p_out_buff, lenght, &Reads );
-    //qDebug() << "Writed bytes " << QByteArray(p_out_buff, lenght).toHex(':') << Reads;
-    _ftdi->FT_Read(_ftdi->ftHandle, p_in_buff, lenght, &Reads);    //читаем эхо
-    //qDebug() << "Echo readed bytes " << QByteArray(p_in_buff, lenght).toHex(':') << Reads << endl;
+    if (lenght <= 0)
+        return;
+    if (lenght > (int)sizeof(out_buf))
+        lenght = sizeof(out_buf);
+
+    // Responses only follow a complete command, so anything still buffered now is stale.
+    pending.clear();
+    _ftdi->FT_Purge(_ftdi->ftHandle, FT_PURGE_RX);
+
+    ulong written = 0;
+    _ftdi->FT_Write(_ftdi->ftHandle, p_out_buff, lenght, &written );
+
+    if (echoMode == 0)
+        return;                                   // adapter does not echo
+
+    // Some K-line adapters echo what we send. Detect it instead of assuming it:
+    // a real echo arrives quickly and matches the bytes we sent.
+    char echo[sizeof(out_buf)];
+    int got = readBlocking(echo, lenght, 60);
+    if (got == lenght && memcmp(echo, p_out_buff, lenght) == 0)
+    {
+        if (echoMode < 0)
+            qDebug() << "FTDI_comm: adapter echoes";
+        echoMode = 1;
+        return;
+    }
+    if (echoMode < 0)
+    {
+        echoMode = 0;
+        qDebug() << "FTDI_comm: adapter does not echo";
+    }
+    if (got > 0)
+        pending = QByteArray(echo, got);          // not an echo: keep it as reply data
+}
+
+int FTDI_comm::readBlocking(char *dst, int len, int timeoutMs)
+{
+    int got = 0;
+    if (!pending.isEmpty() && len > 0)
+    {
+        got = qMin(len, pending.size());
+        memcpy(dst, pending.constData(), got);
+        pending.remove(0, got);
+    }
+    QElapsedTimer t;
+    t.start();
+    while (got < len)
+    {
+        DWORD queued = 0;
+        if (_ftdi->FT_GetQueueStatus(_ftdi->ftHandle, &queued) != FT_OK)
+            break;
+        if (queued > 0)
+        {
+            DWORD want = qMin<DWORD>(queued, (DWORD)(len - got));
+            DWORD n = 0;
+            if (_ftdi->FT_Read(_ftdi->ftHandle, dst + got, want, &n) != FT_OK)
+                break;
+            got += (int)n;
+            continue;
+        }
+        if (t.elapsed() >= timeoutMs)
+            break;
+        QThread::usleep(500);
+    }
+    return got;
 }
 
 void FTDI_comm::low_baud_sender(uint baudRate, byte value)
