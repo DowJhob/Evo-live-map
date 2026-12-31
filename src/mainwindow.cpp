@@ -1,15 +1,36 @@
-﻿#include "mainwindow.h"
+#include "mainwindow.h"
 #include "ui_mainwindow.h"
+#include <QAction>
+#include <QTime>
+#include <QColor>
+#include <QBrush>
 
 QListWidget *MainWindow::systemLog = nullptr;
+
+// Technical (debug) lines are kept in the list but hidden unless "Show technical details" is ticked.
+static bool g_showTechnical = false;
+
 void messageHandler(QtMsgType type, const QMessageLogContext &context, const QString &msg) {
-    Q_UNUSED(type);
     Q_UNUSED(context);
     if (MainWindow::systemLog) {
-        // Безопасно добавляем текст в QTextEdit
+        const bool technical = (type == QtDebugMsg);
+        const bool problem   = (type == QtWarningMsg || type == QtCriticalMsg || type == QtFatalMsg);
+        QString line = QTime::currentTime().toString("HH:mm:ss") + "  " + (problem ? "WARNING: " : "") + msg;
         QMetaObject::invokeMethod(MainWindow::systemLog,
-                                  [=]() { MainWindow::systemLog->addItem(msg); }
-                                  , Qt::QueuedConnection/*, Q_ARG(QString, msg)*/);
+                                  [=]() {
+                                      auto *item = new QListWidgetItem(line);
+                                      if (technical)
+                                          item->setForeground(QBrush(Qt::gray));
+                                      else if (problem)
+                                          item->setForeground(QBrush(QColor(200, 40, 40)));
+                                      item->setData(Qt::UserRole, technical);
+                                      MainWindow::systemLog->addItem(item);
+                                      if (technical && !g_showTechnical)
+                                          MainWindow::systemLog->setRowHidden(MainWindow::systemLog->count() - 1, true);
+                                      else
+                                          MainWindow::systemLog->scrollToBottom();
+                                  }
+                                  , Qt::QueuedConnection);
     }
 }
 
@@ -37,6 +58,24 @@ MainWindow::MainWindow(QWidget *parent, ecu *ECU) : QMainWindow(parent), ui(new 
     //        ui->tabWidget->addTab(&scat, "Surface");
     systemLog = ui->systemLog;
     qInstallMessageHandler(messageHandler);
+
+    // Right-click menu for the log window
+    auto *techAct = new QAction("Show technical details", ui->systemLog);
+    techAct->setCheckable(true);
+    connect(techAct, &QAction::toggled, this, [this](bool on) {
+        g_showTechnical = on;
+        for (int i = 0; i < systemLog->count(); ++i)
+            if (systemLog->item(i)->data(Qt::UserRole).toBool())
+                systemLog->setRowHidden(i, !on);
+        systemLog->scrollToBottom();
+    });
+    auto *clearAct = new QAction("Clear log", ui->systemLog);
+    connect(clearAct, &QAction::triggered, ui->systemLog, &QListWidget::clear);
+    ui->systemLog->setContextMenuPolicy(Qt::ActionsContextMenu);
+    ui->systemLog->addAction(techAct);
+    ui->systemLog->addAction(clearAct);
+
+    qInfo().noquote() << QString("livemap %1 started. Pick your adapter in the list, then click Connect ECU.").arg(GIT_VERSION);
     qDebug() << "=========== MainWindow:: ================ QThread:" << thread();
 }
 
