@@ -4,10 +4,13 @@ include(livemap.pro)
 
 TARGET = livemap-core
 CONFIG += console
+QT += qml          # QJSEngine for EvoScan formulas
 
 SOURCES -= src/main.cpp
 SOURCES += core/core_main.cpp \
     core/coreserver.cpp \
-    core/patchset.cpp
+    core/patchset.cpp \
+    core/evoscanlog.cpp
 HEADERS += core/coreserver.h \
-    core/patchset.h
+    core/patchset.h \
+    core/evoscanlog.h
