@@ -71,12 +71,14 @@ bool FTDI_comm::open()
         s = _ftdi->ftStatus = _ftdi->FT_SetBaudRate(_ftdi->ftHandle, baudRate);
         echoMode = -1;
         pending.clear();
-        qDebug() << " FT_Open" <<  s;
+        qDebug() << "FT_Open/configure status" << s;
+        qInfo().noquote() << "Adapter opened (USB, FTDI driver)";
         //emit Log(" FT_Open status " + QString::number(s));
         return true;
     }
     //emit Log(" FT_Open failed status " + QString::number(s));
-    qDebug() << " FT_Open failed" << s << QString::fromLatin1( _ftdi->getLastError());
+    qDebug() << "FT_Open failed" << s << QString::fromLatin1( _ftdi->getLastError());
+    qWarning().noquote() << "Could not open the adapter. Check the USB cable and that no other program (EvoScan, ECUFlash) is using it.";
 
 
 
@@ -87,12 +89,13 @@ bool FTDI_comm::close()
 {
     ulong s = _ftdi->FT_Close( _ftdi->ftHandle);
     qDebug() << "OP13::close" << s;
+    qInfo().noquote() << "Adapter closed";
     return true;
 }
 
 bool FTDI_comm::five_baud_init()
 {
-    qDebug() << "Five baud init";
+    qInfo().noquote() << "Waking up the ECU (5-baud init)...";
     _ftdi->FT_Purge(_ftdi->ftHandle, FT_PURGE_RX);
     pending.clear();
     low_baud_sender(5, 0x00);                                 //5 baud, 0x00 ecu addr, 0x05 TCU?
@@ -110,19 +113,19 @@ bool FTDI_comm::five_baud_init()
 
     QString aa = a.toHex(':');
 
-    qDebug() << "FT_five_baud_ response size" << a.size() << "response" << aa;
+    qDebug() << "five_baud reply size" << a.size() << "bytes:" << aa;
     //emit Log("FT_five_baud_ response size " + QString::number(a.size())  + " / response " + aa);
 
     if (a.size() < 3 || (uchar)a.at(0) != 0x55)
     {
-        qDebug() << "FT five_baud failed";
+        qWarning().noquote() << QString("The ECU did not answer the wake-up (got %1 of 3 bytes: %2). Check the ignition is ON and the OBD cable is fully seated.").arg(a.size()).arg(aa.isEmpty() ? QString("nothing") : aa);
         //emit Log("FT_ five_baud failed: ");
         return false;
     }
 
 
 
-    qDebug() << "FT_five_baud_OK" << aa;
+    qInfo().noquote() << QString("ECU answered the wake-up (%1)").arg(aa);
     //emit Log("FT_five_baud_OK: " + aa);
     return true;
 }
@@ -140,7 +143,7 @@ QByteArray FTDI_comm::read(uint lenght)
     int got = readBlocking(in_buf, (int)lenght, ioTimeoutMs((int)lenght));
     if (got < (int)lenght)
     {
-        qDebug() << "FTDI_comm::read timeout: wanted" << lenght << "got" << got;
+        qWarning().noquote() << QString("ECU reply timed out: expected %1 bytes, received %2").arg(lenght).arg(got);
         memset(in_buf + got, 0, lenght - got);   // callers index the buffer without bounds checks
     }
     return QByteArray( (char*)in_buf, lenght);
@@ -170,14 +173,14 @@ void FTDI_comm::write(int lenght)
     if (got == lenght && memcmp(echo, p_out_buff, lenght) == 0)
     {
         if (echoMode < 0)
-            qDebug() << "FTDI_comm: adapter echoes";
+            qDebug() << "Adapter echo: yes (auto-detected)";
         echoMode = 1;
         return;
     }
     if (echoMode < 0)
     {
         echoMode = 0;
-        qDebug() << "FTDI_comm: adapter does not echo";
+        qDebug() << "Adapter echo: no (auto-detected)";
     }
     if (got > 0)
         pending = QByteArray(echo, got);          // not an echo: keep it as reply data
