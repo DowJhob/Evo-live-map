@@ -149,27 +149,33 @@ bool ecu::connectDMA(bool state)
             {
                 QString romID = QString::number( qFromBigEndian<quint32>(a.data()), 16 );
                 qDebug() << "=========== ecu::connectDMA ================ romID:" << romID;
+                qInfo().noquote() << QString("ECU identified: ROM ID %1").arg(romID);
                 emit Log("romID: " + romID);
                 if (ecuDef.fromROMID(romID))
                 {
+                    qInfo().noquote() << QString("Connected. Definition file for ROM %1 loaded - open the Map manager tab to see the maps.").arg(romID);
                     emit ecuConnected(true);
                     return true;
                 }
                 else
                 {
-                    qDebug() << "XML NOT FOUND!!!!!!!!!!!!!!!!!!!!!!!!!";
+                    qDebug() << "XML NOT FOUND for romID" << romID;
+                    qWarning().noquote() << QString("No definition file found for ROM %1. Put %1-elm.xml (or %1.xml) in the xml folder next to livemap.exe.").arg(romID);
                     emit Log("xml not found");
                 }
             }
             else
+                qWarning().noquote() << "The ECU woke up but did not return its ROM ID. Try again; if it keeps happening, check the adapter and ignition.";
                 emit Log("failure get ECU rom id");
         }
         else
+            qWarning().noquote() << "Could not start a session with the ECU. See the messages above for the reason.";
             emit Log("failure get ECU DMA connect");
     }
     else
     {
         qDebug() << "=========== ecu::disconnectDMA ================";
+        qInfo().noquote() << "Disconnecting from the ECU...";
         selectedDMAproto->stopLog();
         QThread::msleep(1000);               // костыль
         ecuDef.reset();
