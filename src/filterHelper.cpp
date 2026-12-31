@@ -269,6 +269,14 @@ void checkType(device *dev)
     }
     else if (dev->classDev == GUID{ 0x4d36e978, 0xe325, 0x11ce, {0xbf, 0xc1, 0x08, 0x00, 0x2b, 0xe1, 0x03, 0x18}})       // Serial and parralel ports standart Windows class (seeng Openport1.3 (as serial port))
     {
+        // OpenPort 1.3 is listed once, through the FTDI (D2XX) path matched by VID/PID below.
+        // Hide its virtual COM port twin so the device list has a single entry.
+        QString id = dev->DeviceInstanceId;
+        id.replace('+', '&');
+        if (id.contains(TACTRIX_OPENPORT_13_MITSUBISHI) ||
+            id.contains(TACTRIX_OPENPORT_13_SUBARU) ||
+            id.contains(TACTRIX_OPENPORT_13_UNIVERSAL))
+            return;
         dev->type =  deviceType::SERIAL;
     }
     else if (dev->DeviceInstanceId.contains(TACTRIX_OPENPORT_13_MITSUBISHI) ||
