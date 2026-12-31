@@ -8,6 +8,8 @@
 #include <QFile>
 #include <QDomDocument>
 #include <QCoreApplication>
+#include <QStandardPaths>
+#include <QFileInfo>
 #include <algorithm>
 #include <iostream>
 #include <string>
@@ -15,6 +17,7 @@
 
 static QMutex g_outMutex;
 static QString g_romId;
+static std::function<void(const QByteArray &)> g_sink;
 
 // ---------------------------------------------------------------- stdin
 
@@ -32,8 +35,19 @@ void CoreServer::send(const QJsonObject &o)
 {
     const QByteArray b = QJsonDocument(o).toJson(QJsonDocument::Compact) + '\n';
     QMutexLocker lock(&g_outMutex);
+    if (g_sink)
+    {
+        g_sink(b);
+        return;
+    }
     fwrite(b.constData(), 1, size_t(b.size()), stdout);
     fflush(stdout);
+}
+
+void CoreServer::setSink(std::function<void(const QByteArray &)> sink)
+{
+    QMutexLocker lock(&g_outMutex);
+    g_sink = sink;
 }
 
 void CoreServer::setRomId(const QString &id)
@@ -169,6 +183,152 @@ void CoreServer::handleLine(const QString &line)
             qInfo().noquote() << "RAM maps reset to the ROM values.";
         }, Qt::QueuedConnection);
     }
+    else if (cmd == "loggerStart")
+        startLogging(m.value("dir").toString());
+    else if (cmd == "loggerStop")
+        stopLogging();
+    else if (cmd == "loggerGet")
+        sendLogger();
+    else if (cmd.startsWith("patcher"))
+        handlePatcher(cmd, m);
+}
+
+// ---------------------------------------------------------------- patcher
+
+void CoreServer::handlePatcher(const QString &cmd, const QJsonObject &m)
+{
+    QString err;
+    if (cmd == "patcherLoad")
+    {
+        const QString xml = m.value("xml").toString();
+        const QString rom = m.value("rom").toString();
+        if (!xml.isEmpty())
+        {
+            if (!patcher.loadXml(xml, &err))
+                qWarning().noquote() << err;
+            else if (!err.isEmpty())
+                qWarning().noquote() << err;
+            else
+                qInfo().noquote() << QString("Patcher: %1 patches in %2").arg(patcher.patches.size()).arg(QFileInfo(xml).fileName());
+            err.clear();
+        }
+        if (!rom.isEmpty())
+        {
+            if (!patcher.loadRom(rom, &err))
+                qWarning().noquote() << err;
+            else
+                qInfo().noquote() << QString("Patcher: ROM %1 loaded (%2 bytes)").arg(QFileInfo(rom).fileName()).arg(patcher.rom.size());
+        }
+    }
+    else if (cmd == "patcherApply" || cmd == "patcherUndo")
+    {
+        const bool toPatched = cmd == "patcherApply";
+        const bool force = m.value("force").toBool();
+        for (const QJsonValue &n : m.value("names").toArray())
+        {
+            err.clear();
+            if (!patcher.apply(n.toString(), toPatched, force, &err))
+                qWarning().noquote() << err;
+            else
+                qInfo().noquote() << (toPatched ? "Patch applied (not saved yet): " : "Patch undone (not saved yet): ") + n.toString();
+        }
+    }
+    else if (cmd == "patcherSave")
+    {
+        QString path = m.value("path").toString();
+        if (path.isEmpty())
+            path = patcher.romPath;
+        if (path.isEmpty())
+            qWarning().noquote() << "Open a ROM file first.";
+        else if (!patcher.save(path, &err))
+            qWarning().noquote() << err;
+        else
+            qInfo().noquote() << "ROM saved: " + QDir::toNativeSeparators(path);
+    }
+    else if (cmd == "patcherRevert")
+    {
+        patcher.revert();
+        qInfo().noquote() << "Unsaved patch changes discarded.";
+    }
+    send(patcher.toJson());
+}
+
+// ---------------------------------------------------------------- logger
+
+static QString csvField(const QString &s)
+{
+    if (s.contains(',') || s.contains('"'))
+        return '"' + QString(s).replace("\"", "\"\"") + '"';
+    return s;
+}
+
+void CoreServer::startLogging(const QString &dirIn)
+{
+    if (logging)
+        return;
+    if (!connected)
+    {
+        qWarning().noquote() << "Connect to the ECU before starting a log.";
+        sendLogger();
+        return;
+    }
+    const QString dir = dirIn.isEmpty()
+        ? QStandardPaths::writableLocation(QStandardPaths::DocumentsLocation) + "/Evo Live Map/Logs"
+        : dirIn;
+    QDir().mkpath(dir);
+    const QString id = romId().isEmpty() ? QString("ECU") : romId().toUpper();
+    const QString name = QString("EvoLiveMap_%1_%2.csv").arg(id, QDateTime::currentDateTime().toString("yyyy-MM-dd_HH-mm-ss"));
+    logFile.setFileName(QDir(dir).filePath(name));
+    if (!logFile.open(QIODevice::WriteOnly | QIODevice::Text | QIODevice::Truncate))
+    {
+        qWarning().noquote() << "Cannot create the log file " + QDir::toNativeSeparators(logFile.fileName());
+        sendLogger();
+        return;
+    }
+    logNames = mutNames();
+    logHeader = false;
+    logRows = 0;
+    logSeconds = 0;
+    logStartMs = QDateTime::currentMSecsSinceEpoch();
+    lastLoggerMsg = 0;
+    logging = true;
+    qInfo().noquote() << "Logging to " + QDir::toNativeSeparators(logFile.fileName());
+    sendLogger();
+}
+
+void CoreServer::writeLogRow(const QVector<float> &v)
+{
+    if (!logHeader)
+    {
+        QStringList h{ "Time (s)" };
+        for (int i = 0; i < v.size(); i++)
+            h << csvField(logNames.value(QString::number(i)).toString(QString("MUT %1").arg(i)));
+        logFile.write(h.join(',').toUtf8() + '\n');
+        logHeader = true;
+    }
+    logSeconds = (QDateTime::currentMSecsSinceEpoch() - logStartMs) / 1000.0;
+    QStringList row{ QString::number(logSeconds, 'f', 3) };
+    for (float f : v)
+        row << QString::number(double(f), 'g', 6);
+    logFile.write(row.join(',').toUtf8() + '\n');
+    logRows++;
+}
+
+void CoreServer::stopLogging()
+{
+    if (!logging)
+        return;
+    logging = false;
+    logFile.close();
+    qInfo().noquote() << QString("Log saved: %1 (%2 rows, %3 s)").arg(QDir::toNativeSeparators(logFile.fileName())).arg(logRows).arg(logSeconds, 0, 'f', 1);
+    sendLogger();
+}
+
+void CoreServer::sendLogger()
+{
+    send(QJsonObject{ { "type", "logger" }, { "recording", logging },
+                      { "path", logFile.fileName().isEmpty() ? QString() : QDir::toNativeSeparators(logFile.fileName()) },
+                      { "rows", logRows }, { "seconds", logSeconds } });
 }
 
 void CoreServer::scanDevices()
@@ -317,7 +477,10 @@ void CoreServer::onConnected(bool state)
     maps.clear();
     sendStatus();
     if (!state)
+    {
+        stopLogging();
         return;
+    }
     QVector<Map*> order;
     const QJsonArray items = readMaps(&order);
     maps = order;
@@ -328,6 +491,16 @@ void CoreServer::onConnected(bool state)
 void CoreServer::onLive(QVector<float> v)
 {
     const qint64 now = QDateTime::currentMSecsSinceEpoch();
+    if (logging)
+    {
+        writeLogRow(v);
+        if (now - lastLoggerMsg >= 1000)        // progress once a second
+        {
+            lastLoggerMsg = now;
+            logFile.flush();
+            sendLogger();
+        }
+    }
     if (now - lastLiveMs < 40)                    // at most 25 updates a second to the UI
         return;
     lastLiveMs = now;
