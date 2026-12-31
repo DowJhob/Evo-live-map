@@ -59,6 +59,8 @@ bool serial_comm::open()
     if ( _s_port.open(QIODevice::ReadWrite))
     {
         _s_port.clear();
+        pending.clear();
+        echoMode = -1;
         qDebug() << "serial_comm Openened";
         //emit Log(" FT_Open status " + QString::number(s));
         return true;
@@ -139,13 +141,35 @@ void serial_comm::write(int lenght)
         return;
     if (lenght > (int)sizeof(out_buf))
         lenght = sizeof(out_buf);
+
+    // Responses only follow a complete command, so anything still buffered now is stale.
+    pending.clear();
+    _s_port.clear(QSerialPort::Input);
+
     _s_port.write(p_out_buff, lenght);
     _s_port.waitForBytesWritten(writeTimeout);
-    // K-line is half duplex: every byte we send comes back as echo. Consume exactly that many bytes.
-    int echo = readBlocking(in_buf, lenght, ioTimeoutMs(lenght));
-    if (echo < lenght)
-        qDebug() << "serial_comm::write echo short: sent" << lenght << "echo" << echo;
-    //qDebug() << "Echo readed bytes " << QByteArray(p_in_buff, lenght).toHex(':') << Reads << endl;
+
+    if (echoMode == 0)
+        return;                                   // adapter does not echo (OpenPort 1.3)
+
+    // Some K-line adapters echo what we send. Detect it instead of assuming it:
+    // a real echo arrives quickly and matches the bytes we sent.
+    char echo[sizeof(out_buf)];
+    int got = readBlocking(echo, lenght, 60);
+    if (got == lenght && memcmp(echo, p_out_buff, lenght) == 0)
+    {
+        if (echoMode < 0)
+            qDebug() << "serial_comm: adapter echoes";
+        echoMode = 1;
+        return;
+    }
+    if (echoMode < 0)
+    {
+        echoMode = 0;
+        qDebug() << "serial_comm: adapter does not echo";
+    }
+    if (got > 0)
+        pending = QByteArray(echo, got);          // not an echo: keep it as reply data
 }
 
 void serial_comm::low_baud_sender(uint baudRate, byte value)
@@ -192,6 +216,12 @@ bool serial_comm::ISO14230()
 int serial_comm::readBlocking(char *dst, int len, int timeoutMs)
 {
     int got = 0;
+    if (!pending.isEmpty() && len > 0)
+    {
+        got = qMin(len, pending.size());
+        memcpy(dst, pending.constData(), got);
+        pending.remove(0, got);
+    }
     QElapsedTimer t;
     t.start();
     while (got < len)
