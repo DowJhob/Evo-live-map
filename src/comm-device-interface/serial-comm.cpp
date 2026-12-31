@@ -39,9 +39,14 @@ bool serial_comm::open()
     p_out_buff = out_buf;
 
     _s_port.setBaudRate(baudRate, QSerialPort::AllDirections);
+    _s_port.setDataBits(QSerialPort::Data8);
+    _s_port.setParity(QSerialPort::NoParity);
+    _s_port.setStopBits(QSerialPort::OneStop);
+    _s_port.setFlowControl(QSerialPort::NoFlowControl);
 
     if ( _s_port.open(QIODevice::ReadWrite))
     {
+        _s_port.clear();
         qDebug() << "serial_comm Openened";
         //emit Log(" FT_Open status " + QString::number(s));
         return true;
@@ -61,12 +66,13 @@ bool serial_comm::close()
 bool serial_comm::five_baud_init()
 {
     qDebug() << "Five baud init";
+    _s_port.clear();
     low_baud_sender(5, 0x00);                                 //5 baud, 0x00 ecu addr, 0x05 TCU?
+    _s_port.clear(QSerialPort::Input);                        // drop bytes produced by the break toggling itself
 
-    //qDebug() << "Five baud init sended";
-    //QThread::msleep(300);                             // W1 60 - 300ms
-    //Get bytes waiting to be read
-    QByteArray a = read(4);
+    // Wait for the real ECU answer; a short read means the ECU did not respond.
+    int got = readBlocking(in_buf, 4, 2500);
+    QByteArray a( in_buf, got );
 
     QString aa = a.toHex(':');
 
@@ -94,7 +100,14 @@ return true;
 
 QByteArray serial_comm::read(uint lenght)
 {
-    _s_port.read(in_buf, lenght);
+    if (lenght > sizeof(in_buf))
+        lenght = sizeof(in_buf);
+    int got = readBlocking(in_buf, (int)lenght, ioTimeoutMs((int)lenght));
+    if (got < (int)lenght)
+    {
+        qDebug() << "serial_comm::read timeout: wanted" << lenght << "got" << got;
+        memset(in_buf + got, 0, lenght - got);   // callers index the buffer without bounds checks
+    }
     QByteArray a = QByteArray( (char*)in_buf, lenght);
     //    qDebug() << "Readed bytes " << a.toHex(':') << Reads << endl;
     return a;
@@ -102,8 +115,16 @@ QByteArray serial_comm::read(uint lenght)
 
 void serial_comm::write(int lenght)
 {
+    if (lenght <= 0)
+        return;
+    if (lenght > (int)sizeof(out_buf))
+        lenght = sizeof(out_buf);
     _s_port.write(p_out_buff, lenght);
-    _s_port.read(in_buf, lenght);    //читаем эхо
+    _s_port.waitForBytesWritten(writeTimeout);
+    // K-line is half duplex: every byte we send comes back as echo. Consume exactly that many bytes.
+    int echo = readBlocking(in_buf, lenght, ioTimeoutMs(lenght));
+    if (echo < lenght)
+        qDebug() << "serial_comm::write echo short: sent" << lenght << "echo" << echo;
     //qDebug() << "Echo readed bytes " << QByteArray(p_in_buff, lenght).toHex(':') << Reads << endl;
 }
 
@@ -146,4 +167,25 @@ bool serial_comm::ISO15765()
 bool serial_comm::ISO14230()
 {
     return true;
+}
+
+int serial_comm::readBlocking(char *dst, int len, int timeoutMs)
+{
+    int got = 0;
+    QElapsedTimer t;
+    t.start();
+    while (got < len)
+    {
+        if (_s_port.bytesAvailable() <= 0)
+        {
+            int left = timeoutMs - (int)t.elapsed();
+            if (left <= 0 || !_s_port.waitForReadyRead(left))
+                break;
+        }
+        qint64 n = _s_port.read(dst + got, len - got);
+        if (n < 0)
+            break;
+        got += (int)n;
+    }
+    return got;
 }
