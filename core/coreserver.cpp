@@ -102,6 +102,31 @@ CoreServer::CoreServer(ecu *e, commDevicesController *c, QObject *parent)
 
     connect(&scanTimer, &QTimer::timeout, this, &CoreServer::scanDevices);
     scanTimer.start(1500);
+
+    wb = new WidebandReader;
+    connect(wb, &WidebandReader::reading, this, [this](double afr, double lambda, int status, const QString &text) {
+        wbAfr = afr;
+        wbLambda = lambda;
+        wbStatus = status;
+        wbText = text;
+        wbLastMs = QDateTime::currentMSecsSinceEpoch();
+        sendWideband(false);
+    }, Qt::QueuedConnection);
+    connect(wb, &WidebandReader::state, this, [this](const QString &s, const QString &text) {
+        wbState = s;
+        wbStateText = text;
+        if (s == "error" || s == "nodata")
+            qWarning().noquote() << "Wideband: " + text;
+        else if (s == "running")
+            qInfo().noquote() << "Wideband: " + text;
+        sendWideband(true);
+    }, Qt::QueuedConnection);
+    // The OpenPort 2.0 jack belongs to the adapter object the ECU connection uses.
+    connect(ctrl, &commDevicesController::sigCreatedECU_DevComm, this, [this](comm_device_interface *dev) {
+        ecuDev = dev;
+        if (wbSource == "op20")
+            startWideband();
+    });
 }
 
 void CoreServer::handleLine(const QString &line)
@@ -127,6 +152,8 @@ void CoreServer::handleLine(const QString &line)
         {
             device d = devices[i];
             d.baudRate = 62500;
+            if (wbSource == "op20")             // the jack belongs to the adapter being replaced
+                QMetaObject::invokeMethod(wb, [this]() { wb->stop(); }, Qt::BlockingQueuedConnection);
             ctrl->setSelectedECUcommDevice(d);
             qInfo().noquote() << "Adapter selected:" << devLabel(d);
         }
@@ -134,6 +161,7 @@ void CoreServer::handleLine(const QString &line)
     else if (cmd == "setModel")
     {
         const ecuModelType t = ecuModelType(m.value("id").toInt());
+        currentModel = int(t);
         QMetaObject::invokeMethod(ECU, [this, t]() { ECU->setECUmodelType(t); }, Qt::QueuedConnection);
     }
     else if (cmd == "setProto")
@@ -217,6 +245,20 @@ void CoreServer::handleLine(const QString &line)
         evoOrder = evo.order(evoSelected);
         updateEvoLoop();
         sendLogChannels();
+    }
+    else if (cmd == "wbPorts")
+        sendWbPorts();
+    else if (cmd == "wbStart")
+    {
+        wbSource = m.value("source").toString();
+        wbPort = m.value("port").toString();
+        wbProto = m.value("proto").toString("aem");
+        startWideband();
+    }
+    else if (cmd == "wbStop")
+    {
+        wbSource = "off";
+        startWideband();
     }
     else if (cmd == "logMonitor")
     {
@@ -329,9 +371,8 @@ void CoreServer::startLogging(const QString &dirIn)
     logColumns.clear();
     evoLogCols.clear();
     evoLogging = false;
-    if (mutTable != 0)
-        for (int i = 0; i < evo.channels.size(); i++)
-            if (evoSelected.contains(evo.channels[i].ref, Qt::CaseInsensitive))
+    for (int i = 0; i < evo.channels.size(); i++)
+            if (evoUsable(i) && evoSelected.contains(evo.channels[i].ref, Qt::CaseInsensitive))
             {
                 evoLogCols << i;
                 logColumns << evo.channels[i].ref;
@@ -342,14 +383,16 @@ void CoreServer::startLogging(const QString &dirIn)
         logColumns.clear();
         logNames = mutNames();          // RAM MUT block; columns named at the first sample
     }
+    logWb = wbSource != "off";
     logHeader = false;
     logRows = 0;
     logSeconds = 0;
     logStartMs = QDateTime::currentMSecsSinceEpoch();
     lastLoggerMsg = 0;
     logging = true;
-    qInfo().noquote() << QString("Logging %1 to %2")
+    qInfo().noquote() << QString("Logging %1%2 to %3")
                              .arg(evoLogging ? QString("%1 EvoScan channels").arg(evoLogCols.size()) : QString("the live RAM values"),
+                                  logWb ? QString(" and the wideband") : QString(),
                                   QDir::toNativeSeparators(logFile.fileName()));
     updateEvoLoop();
     sendLogger();
@@ -364,6 +407,8 @@ void CoreServer::writeCsvRow(const QVector<double> &vals)
         QStringList h{ "LogID", "LogEntryDate", "LogEntryTime", "LogEntrySeconds" };
         for (const QString &c : qAsConst(logColumns))
             h << csvField(c);
+        if (logWb)
+            h << "WideBandAF" << "WideBandLambda";      // EvoScan's name for a serial wideband column
         logFile.write(h.join(',').toUtf8() + '\n');
         logHeader = true;
     }
@@ -372,6 +417,12 @@ void CoreServer::writeCsvRow(const QVector<double> &vals)
                      QString::number(logSeconds, 'f', 3) };
     for (double d : vals)
         row << csvNum(d);
+    if (logWb)
+    {
+        // Latest reading, held until a newer one arrives; empty when stale or not a valid lambda.
+        const bool fresh = wbLastMs > 0 && now.toMSecsSinceEpoch() - wbLastMs < 1000 && wbStatus == 0;
+        row << csvNum(fresh ? wbAfr : qQNaN()) << csvNum(fresh ? wbLambda : qQNaN());
+    }
     logFile.write(row.join(',').toUtf8() + '\n');
     logRows++;
 }
@@ -414,8 +465,76 @@ void CoreServer::sendLogger()
     send(QJsonObject{ { "type", "logger" }, { "recording", logging },
                       { "path", logFile.fileName().isEmpty() ? QString() : QDir::toNativeSeparators(logFile.fileName()) },
                       { "rows", logRows }, { "seconds", logSeconds },
-                      { "mode", evoLogging ? "evoscan" : "ram" }, { "columns", logColumns.size() },
+                      { "mode", evoLogging ? "evoscan" : "ram" }, { "columns", logColumns.size() + (logWb ? 2 : 0) },
+                      { "wideband", logWb },
                       { "hz", std::round(evoHz * 10) / 10 } });
+}
+
+// ---------------------------------------------------------------- wideband
+
+void CoreServer::startWideband()
+{
+    QMetaObject::invokeMethod(wb, [this]() { wb->stop(); }, Qt::BlockingQueuedConnection);
+    wbAfr = wbLambda = qQNaN();
+    wbStatus = -1;
+    wbText.clear();
+    wbLastMs = 0;
+    if (wbSource == "serial")
+    {
+        if (wbPort.isEmpty())
+        {
+            wbState = "error";
+            wbStateText = "Choose the COM port of the wideband controller.";
+            sendWideband(true);
+            return;
+        }
+        const QString port = wbPort, proto = wbProto;
+        QMetaObject::invokeMethod(wb, [this, port, proto]() { wb->startSerial(port, proto); }, Qt::QueuedConnection);
+    }
+    else if (wbSource == "op20")
+    {
+        OP20 *op = dynamic_cast<OP20 *>(ecuDev.data());
+        if (!op)
+        {
+            wbState = "error";
+            wbStateText = "The OpenPort 2.0 jack needs an OpenPort 2.0 as the selected adapter (Connect & Setup, step 1).";
+            sendWideband(true);
+            return;
+        }
+        QMetaObject::invokeMethod(wb, [this, op]() { wb->startOp20(op); }, Qt::QueuedConnection);
+    }
+    else
+    {
+        wbState = "stopped";
+        wbStateText.clear();
+        sendWideband(true);
+    }
+}
+
+void CoreServer::sendWideband(bool force)
+{
+    const qint64 now = QDateTime::currentMSecsSinceEpoch();
+    if (!force && now - lastWbMsg < 100)          // 10 updates a second to the UI
+        return;
+    lastWbMsg = now;
+    const bool fresh = wbLastMs > 0 && now - wbLastMs < 1500;
+    send(QJsonObject{ { "type", "wideband" }, { "source", wbSource }, { "proto", wbProto }, { "port", wbPort },
+                      { "state", wbState }, { "text", wbStateText }, { "fresh", fresh },
+                      { "afr", std::isfinite(wbAfr) ? QJsonValue(wbAfr) : QJsonValue() },
+                      { "lambda", std::isfinite(wbLambda) ? QJsonValue(wbLambda) : QJsonValue() },
+                      { "status", wbStatus }, { "statusText", wbText } });
+}
+
+void CoreServer::sendWbPorts()
+{
+    send(QJsonObject{ { "type", "wbPorts" }, { "items", WidebandReader::serialPorts() },
+                      { "op20", dynamic_cast<OP20 *>(ecuDev.data()) != nullptr } });
+}
+
+bool CoreServer::evoUsable(int i) const
+{
+    const EvoScanChannel &c = evo.channels[i];
+    return c.byAddr ? connected : mutTable != 0;
 }
 
 // ---------------------------------------------------------------- EvoScan channels
@@ -457,6 +576,13 @@ void CoreServer::prepareMutTable()
     mutTable = 0;
     mutPtrs.clear();
     evoDirect = false;
+    if (currentModel == int(ecuModelType::EVO_X_ECU_Model))
+    {
+        qInfo().noquote() << "Evo X: EvoScan Mode23 channels are read by address over CAN; no MUT table is needed.";
+        sendLogChannels();
+        updateEvoLoop();
+        return;
+    }
     const QString id = romId();
     const quint32 table = mutTableFor(id);
     if (!table)
@@ -529,11 +655,16 @@ void CoreServer::sendLogChannels()
     QJsonArray items;
     for (const EvoScanChannel &c : qAsConst(evo.channels))
     {
+        const int i = int(&c - evo.channels.constData());
         QJsonObject o{ { "ref", c.ref }, { "name", c.display }, { "unit", c.unit },
-                       { "id", QString("%1").arg(c.mutId, 2, 16, QChar('0')).toUpper() },
+                       { "id", c.byAddr ? QString("23%1").arg(c.addr, 6, 16, QChar('0')).toUpper()
+                                        : QString("%1").arg(c.mutId, 2, 16, QChar('0')).toUpper() },
+                       { "kind", c.byAddr ? "mode23" : "mut" }, { "ok", evoUsable(i) },
                        { "eval", c.eval }, { "notes", c.notes.left(400) }, { "file", c.file },
                        { "def", c.defaultOn }, { "on", evoSelected.contains(c.ref, Qt::CaseInsensitive) } };
-        if (c.mutId >= 0 && c.mutId < mutPtrs.size())
+        if (c.byAddr)
+            o["addr"] = QString::number(c.addr, 16).toUpper();
+        else if (c.mutId >= 0 && c.mutId < mutPtrs.size())
             o["addr"] = QString::number(mutPtrs[c.mutId], 16).toUpper();
         items.append(o);
     }
@@ -542,7 +673,8 @@ void CoreServer::sendLogChannels()
         skipped.append(s);
     send(QJsonObject{ { "type", "logChannels" }, { "found", found }, { "files", loaded }, { "items", items }, { "skipped", skipped },
                       { "mutTable", mutTable ? QString::number(mutTable, 16).toUpper() : QString() },
-                      { "direct", evoDirect }, { "connected", connected } });
+                      { "direct", evoDirect }, { "connected", connected },
+                      { "evox", currentModel == int(ecuModelType::EVO_X_ECU_Model) } });
 }
 
 void CoreServer::updateEvoLoop()
@@ -550,14 +682,37 @@ void CoreServer::updateEvoLoop()
     const int gen = ++evoGen;             // any running loop stops at its next step
     evoHz = 0;
     lastEvoMs = 0;
-    if (!connected || !mutTable || evoOrder.isEmpty() || !(evoMonitor || (logging && evoLogging)))
+    evoSpans.clear();
+    if (!connected || evoOrder.isEmpty() || !(evoMonitor || (logging && evoLogging)))
         return;
     EvoPlan p;
     p.table = mutTable;
     p.ptrs = mutPtrs;
     p.direct = evoDirect;
+    QVector<QPair<quint32, int>> items;
     for (int i : qAsConst(evoOrder))
-        p.ids << evo.channels[i].mutId;
+    {
+        const EvoScanChannel &c = evo.channels[i];
+        if (c.byAddr)
+            items << qMakePair(c.addr, c.size);
+        else if (mutTable)
+            p.ids << c.mutId;
+    }
+    // Mode23 items: neighbouring addresses share one read.
+    std::sort(items.begin(), items.end());
+    for (const auto &it : qAsConst(items))
+    {
+        if (!p.aspans.isEmpty() && it.first <= p.aspans.last().first + quint32(p.aspans.last().second) + 16)
+        {
+            const quint32 end = qMax(p.aspans.last().first + quint32(p.aspans.last().second), it.first + quint32(it.second));
+            p.aspans.last().second = int(end - p.aspans.last().first);
+        }
+        else
+            p.aspans.append(it);
+    }
+    if (p.ids.isEmpty() && p.aspans.isEmpty())
+        return;
+    evoSpans = p.aspans;
     std::sort(p.ids.begin(), p.ids.end());
     p.ids.erase(std::unique(p.ids.begin(), p.ids.end()), p.ids.end());
     // Neighbouring IDs share one indirect read: an unused ID in between costs one byte.
@@ -593,7 +748,7 @@ void CoreServer::evoStep(int gen, EvoPlan p)
     DMA_proto *dma = ECU->selectedDMAproto;
     QByteArray raw(256, '\0');
     bool ok = true;
-    if (!p.direct)
+    if (!p.ids.isEmpty() && !p.direct)
     {
         for (const auto &r : qAsConst(p.runs))
         {
@@ -644,7 +799,7 @@ void CoreServer::evoStep(int gen, EvoPlan p)
             }, Qt::QueuedConnection);
         }
     }
-    if (p.direct)
+    if (!p.ids.isEmpty() && p.direct)
     {
         for (const auto &s : qAsConst(p.spans))
         {
@@ -662,18 +817,26 @@ void CoreServer::evoStep(int gen, EvoPlan p)
             }
         }
     }
+    QVector<QByteArray> adata;
+    for (int k = 0; ok && k < p.aspans.size(); k++)
+    {
+        const QByteArray a = dma->directDMAread(p.aspans[k].first, p.aspans[k].second);
+        if (a.size() != p.aspans[k].second)
+            ok = false;
+        adata << a;
+    }
     if (ok)
     {
         const qint64 t = QDateTime::currentMSecsSinceEpoch();
-        QMetaObject::invokeMethod(this, [this, raw, t, gen]() {
+        QMetaObject::invokeMethod(this, [this, raw, adata, t, gen]() {
             if (gen == evoGen.load())
-                onEvoSample(raw, t);
+                onEvoSample(raw, adata, t);
         }, Qt::QueuedConnection);
     }
     QTimer::singleShot(ok ? 2 : 500, ECU, [this, gen, p]() { evoStep(gen, p); });
 }
 
-void CoreServer::onEvoSample(const QByteArray &raw, qint64 t)
+void CoreServer::onEvoSample(const QByteArray &raw, const QVector<QByteArray> &adata, qint64 t)
 {
     if (lastEvoMs > 0 && t > lastEvoMs)
     {
@@ -685,10 +848,29 @@ void CoreServer::onEvoSample(const QByteArray &raw, qint64 t)
     QVector<double> vals(evo.channels.size(), std::numeric_limits<double>::quiet_NaN());
     for (int i : qAsConst(evoOrder))
     {
-        const int id = evo.channels[i].mutId;
-        const double d = evo.value(i, double(quint8(raw.at(id))), v);
+        const EvoScanChannel &c = evo.channels[i];
+        double x = qQNaN();
+        if (c.byAddr)
+        {
+            // Big-endian, unsigned, ResponseBytes long, from whichever span holds it.
+            for (int k = 0; k < evoSpans.size() && k < adata.size(); k++)
+            {
+                const quint32 s = evoSpans[k].first;
+                if (c.addr >= s && c.addr + quint32(c.size) <= s + quint32(adata[k].size()))
+                {
+                    quint32 u = 0;
+                    for (int b = 0; b < c.size; b++)
+                        u = (u << 8) | quint8(adata[k].at(int(c.addr - s) + b));
+                    x = double(u);
+                    break;
+                }
+            }
+        }
+        else if (mutTable && c.mutId >= 0 && c.mutId < raw.size())
+            x = double(quint8(raw.at(c.mutId)));
+        const double d = std::isfinite(x) ? evo.value(i, x, v) : qQNaN();
         vals[i] = d;
-        v.setProperty(evo.channels[i].ref, d);
+        v.setProperty(c.ref, d);
     }
     if (logging && evoLogging)
     {

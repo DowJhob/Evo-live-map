@@ -19,6 +19,9 @@ struct EvoScanChannel
     QString notes;
     QString file;           // file it came from
     int mutId = -1;         // MUT-II request ID 0x00..0xFF
+    bool byAddr = false;    // EvoScan Mode23 item (Evo X): "23" + 3-byte address, read by address
+    quint32 addr = 0;
+    int size = 1;           // ResponseBytes (big-endian)
     bool defaultOn = false; // DataLog="Y" in the file
     QStringList deps;       // other channels the formula uses
     QJSValue fn;            // compiled formula, function (x, v)

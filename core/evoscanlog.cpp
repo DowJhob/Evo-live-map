@@ -11,7 +11,8 @@
 #include <cmath>
 #include <limits>
 
-// EvoScan formula -> JavaScript function (x, v).
+// EvoScan formula -> JavaScript function (x, v). x is the raw value: one byte for MUT-II IDs,
+// ResponseBytes (big-endian, unsigned) for Mode23 items.
 //   "x bit 64"   -> 1 when that bit is set, else 0
 //   "[Speed]"    -> the value of the channel with LogReference "Speed"
 static QString jsFor(QString e, QStringList *deps)
@@ -114,14 +115,25 @@ bool EvoScanSet::load(const QStringList &paths, QString *messages)
             c.defaultOn = e.attribute("DataLog").compare("Y", Qt::CaseInsensitive) == 0;
             const QString rid = e.attribute("RequestID").trimmed();
             bool ok = false;
-            const int id = rid.toInt(&ok, 16);
-            if (!ok || rid.size() > 2 || id < 0 || id > 0xFF)
+            if (rid.size() == 8 && rid.startsWith("23"))
+            {
+                // Mode23 (Evo X): "23" + 3-byte address; ResponseBytes long, big-endian
+                c.addr = rid.mid(2).toUInt(&ok, 16);
+                c.byAddr = ok;
+                c.size = qBound(1, e.attribute("ResponseBytes").toInt(), 4);
+            }
+            else if (!rid.isEmpty() && rid.size() <= 2)
+            {
+                const int id = rid.toInt(&ok, 16);
+                ok = ok && id >= 0 && id <= 0xFF;
+                c.mutId = id;
+            }
+            if (!ok)
             {
                 if (!skipped.contains(c.display))
                     skipped << c.display;
                 continue;
             }
-            c.mutId = id;
             c.fn = js.evaluate(jsFor(c.eval, &c.deps));
             if (c.fn.isError() || !c.fn.isCallable())
             {

@@ -19,6 +19,10 @@
 #include "src/filterHelper.h"
 #include "patchset.h"
 #include "evoscanlog.h"
+#include "wideband.h"
+
+#include <QPointer>
+#include <QtNumeric>
 
 #include <atomic>
 #include <QPair>
@@ -31,6 +35,7 @@ struct EvoPlan
     QVector<int> ids;                     // MUT IDs to read
     QVector<QPair<int, int>> runs;        // indirect reads: first MUT ID, count
     QVector<QPair<quint32, int>> spans;   // direct reads (fallback): address, bytes
+    QVector<QPair<quint32, int>> aspans;  // Mode23 address reads (Evo X): start, bytes
     bool direct = false;
     bool checked = false;
 };
@@ -112,7 +117,29 @@ private:
     void prepareMutTable();
     void updateEvoLoop();
     void evoStep(int gen, EvoPlan p);     // ECU thread
-    void onEvoSample(const QByteArray &raw, qint64 t);
+    void onEvoSample(const QByteArray &raw, const QVector<QByteArray> &adata, qint64 t);
+    QVector<QPair<quint32, int>> evoSpans;  // address spans of the running loop
+    int currentModel = 0;
+    bool evoUsable(int i) const;            // MUT channels need the MUT table; Mode23 channels a connection
+
+    // Wideband input: a serial controller or the OpenPort 2.0 jack
+    WidebandReader *wb = nullptr;
+    QString wbSource = "off";               // off | serial | op20 (the ECU rear-O2 wideband is a plain channel)
+    QString wbPort;
+    QString wbProto = "aem";
+    QPointer<comm_device_interface> ecuDev;
+    double wbAfr = qQNaN();
+    double wbLambda = qQNaN();
+    int wbStatus = -1;
+    QString wbText;
+    QString wbState = "stopped";
+    QString wbStateText;
+    qint64 wbLastMs = 0;
+    qint64 lastWbMsg = 0;
+    bool logWb = false;
+    void startWideband();
+    void sendWideband(bool force);
+    void sendWbPorts();
 
     // Patcher: bloblist patches applied to a ROM file
     PatchSet patcher;
