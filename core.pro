@@ -7,5 +7,7 @@ CONFIG += console
 
 SOURCES -= src/main.cpp
 SOURCES += core/core_main.cpp \
-    core/coreserver.cpp
-HEADERS += core/coreserver.h
+    core/coreserver.cpp \
+    core/patchset.cpp
+HEADERS += core/coreserver.h \
+    core/patchset.h
