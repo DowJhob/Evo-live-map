@@ -1,0 +1,57 @@
+<rom>
+	<romid>
+		<xmlid>90550001</xmlid>
+		<internalidaddress>f52</internalidaddress>
+		<internalidhex>90550001</internalidhex>
+		<make>Mitsubishi</make>
+		<market>JDM</market>
+		<model>Lancer</model>
+		<submodel>EVO VII</submodel>
+		<transmission>Manual</transmission>
+		<year>2002</year>
+		<flashmethod>mitsukernel</flashmethod>
+		<memmodel>SH7055</memmodel>
+	</romid>
+
+	<include>lancer9base</include>
+	<scaling name="myVE" units="units" toexpr="x/2.56" frexpr="x*2.56" format="%.01f" min="0" max="255" inc="1" storagetype="uint8" endian="big"/>
+
+	<live name="varDEAD" category="EvoLiveMap" address="FFFF9C0E" />
+
+	<live name="RAM_MUT" category="EvoLiveMap" address="FFFF9C10">
+		<ram_mut name="Load"          scaling="Load"       number="0x00"/>
+		<ram_mut name="RPM"           scaling="RPM"        number="0x01"/>
+		<ram_mut name="Air Volume"    scaling="AirFlow Hz" number="0x02"/>
+		<ram_mut name="knock"         scaling="uint8"      number="0x03"/>
+		<ram_mut name="timing scaled" scaling="uint8"      number="0x04"/>
+		<ram_mut name="TPS"           scaling="TPS"        number="0x05"/>
+		<ram_mut name="IPW"           scaling="uint16"     number="0x06"/>
+		<ram_mut name="IAT"           scaling="Temp8"      number="0x07"/>
+		<ram_mut name="coolant"       scaling="Temp8"      number="0x08"/>
+		<ram_mut name="trim low"      scaling="uint8"      number="0x09"/>
+		<ram_mut name="VSS"           scaling="uint8"      number="0x0A"/>
+	</live>
+	
+
+	<table name="VE 16bit Map" category="AltMode" address="382a2" type="3D" swapxy="true" scaling="VE16" RAM_addr="FFFFa2a2">
+		<table name="Load" address="6d28" type="X Axis" elements="11" scaling="Load"/>
+		<table name="RPM" address="6cf8" type="Y Axis" elements="19" scaling="RPM"/>
+	</table>
+
+	<table name="High Octane Ignition Map 16bit" category="AltMode" address="3809a" type="3D" swapxy="true" scaling="Timing16" RAM_addr="FFFFa09a">
+		<table name="Load" address="67c6" type="X Axis" elements="12" scaling="Load"/>
+		<table name="RPM" address="6792" type="Y Axis" elements="21" scaling="RPM"/>
+	</table>
+
+	<table name="High Octane Fuel Map" category="AltMode" address="3800d" type="3D" swapxy="true" scaling="AFR" RAM_addr="FFFFa00d">
+		<table name="Load" address="6776" type="X Axis" elements="9" scaling="Load"/>
+		<table name="RPM" address="6750" type="Y Axis" elements="14" scaling="RPM"/>
+	</table>
+
+	<table name="?????????????" category="AltMode" address="3847D" type="3D" swapxy="true" scaling="???" RAM_addr="FFFFa47d">
+		<table name="???" address="6776" type="X Axis" elements="9" scaling="Load"/>
+		<table name="???" address="6750" type="Y Axis" elements="7" scaling="RPM"/>
+	</table>
+
+
+</rom>

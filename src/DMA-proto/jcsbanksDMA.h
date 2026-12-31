@@ -4,45 +4,53 @@
 #include <QObject>
 #include <QDebug>
 
-#include "../comm-device-interface/j2534-interface.h"
+// #include "../comm-device-interface/j2534-comm.h"
 #include "DMA-proto.h"
+#include "pollhelper.h"
 
 class jcsbanksDMA : public DMA_proto
 {
     Q_OBJECT
 public:
-    jcsbanksDMA();
-    explicit jcsbanksDMA(comm_device_interface **devComm);
+    explicit jcsbanksDMA(comm_device_interface *p_devComm);
+
     ~jcsbanksDMA();
 
-public slots:
-    bool connect();
+    //public slots:
+    bool connect_();
+
     QByteArray indirectDMAread(quint32 addr, int lenght);
     QByteArray directDMAread(quint32 addr, int lenght);
     void directDMAwrite(quint32 addr, char *buf, int lenght);
 
+public slots:
+    void startLog(ramMUT *_ramMut);
+    void startLog();
+    void stopLog();
+    void RAMreset(quint32 var1, quint16 var2);
+
+    void updateRAM(offsetMemory memory);
+
+
+    void setLogRate(int freqRate);
+
+    void poll();
+
+
 private slots:
+    //    void poll();
 
 private:
+    pollHelper *poller;
     int delay_after_command = 5;
-    bool OP13_connect();
-    bool j2534_connect();
+    int mcuResponseTime = 5;
+    int bitsInLineByte = 10;
 
-private:
     void sendDMAcomand(char command, unsigned long addr, unsigned long count, char* buf = nullptr);
 
-    void setHeader(DMAcomand command, uchar count, quint32 addr);
-
-    void getChckSmm();
-
-
 signals:
-    //void readyInterface(bool);
-    //void readyRead(QByteArray);
+    void _poll();
 
-    //void ECUready();
-    //void AFR(float);
-    //void Log(QString);
 };
 
 #endif // jcsbanksDMA_H

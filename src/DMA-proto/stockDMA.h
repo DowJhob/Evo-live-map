@@ -4,7 +4,8 @@
 #include <QObject>
 #include <QDebug>
 
-#include "DMA-proto.h"
+//#include "DMA-proto.h"
+#include "pollhelper.h"
 
 #define DS 0x33
 
@@ -12,19 +13,30 @@ class stockDMA : public DMA_proto
 {
     Q_OBJECT
 public:
-    explicit stockDMA();
-    explicit stockDMA(comm_device_interface **devComm);
+    explicit stockDMA(comm_device_interface *p_devComm);
     ~stockDMA();
 
-public slots:
-    bool connect();
+//public slots:
+    bool connect_();
+
     QByteArray indirectDMAread(quint32 addr, int lenght);
     QByteArray directDMAread(quint32 addr, int lenght);
     void directDMAwrite(quint32 addr, char *buf, int lenght);
 
+public slots:
+    void startLog(ramMUT *ramMut);
+    void startLog();
+    void stopLog();
+
+    void setLogRate(int freqRate);
+    void RAMreset(quint32 var1, quint16 var2);
+
+    void updateRAM(offsetMemory memory);
+
 private slots:
 
 private:
+    pollHelper *poller;
     void setHeader(DMAcomand command, uchar count, quint32 addr);
 
     void getChckSmm();
@@ -77,7 +89,7 @@ private:
 //        qDebug() << "logDMAread read for safe" <<bb.toHex(':');
 //    }
 
-signals:
+//signals:
     //void readyInterface(bool);
     //void readyRead(QByteArray);
 

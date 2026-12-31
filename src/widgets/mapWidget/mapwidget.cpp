@@ -1,5 +1,10 @@
 #include "mapwidget.h"
 
+mapWidget::mapWidget(QWidget *parent, Map *decl):QWidget(nullptr), decl(decl)
+{
+;
+}
+
 mapWidget::mapWidget(QWidget *parent, mapDefinition *def, QVector<QColor> *colormap) : QWidget(nullptr, Qt::Window | Qt::WindowCloseButtonHint ), decl(def->declMap)
 {
     setWindowTitle(def->declMap->Name);
@@ -21,10 +26,6 @@ mapWidget::mapWidget(QWidget *parent, mapDefinition *def, QVector<QColor> *color
 
     _layout->addWidget(mapTable);
     setLayout(_layout);
-
-    //connect(mapModel_, &mapModel::upd, mapTable, &mapView::reset);
-//mapModel_->headerDataChanged(Qt::Horizontal, 0, 10);
-    //show();
 }
 
 mapWidget::~mapWidget()

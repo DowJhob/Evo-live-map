@@ -1,13 +1,16 @@
 #ifndef MAPMODEL_H
 #define MAPMODEL_H
 
+#include "src/abstract-memory.h"
+#include "src/map-decl/map.h"
 #include <QAbstractTableModel>
 #include <QPalette>
 #include <QBrush>
 #include <QColor>
 #include <QElapsedTimer>
+#include <QSet>
+//#include <qqml.h>
 
-#include "../../ecu/ecu-definition.h"
 
 struct Tracer_marker2
 {
@@ -25,6 +28,8 @@ struct Tracer_marker2
 class mapModel : public QAbstractTableModel
 {
     Q_OBJECT
+//    QML_ELEMENT
+
 public:
     Map *declaration;
     //explicit
@@ -46,6 +51,7 @@ public:
 
 public slots:
     void logReady(QVector<float> scaledValue);
+    void updArea( QModelIndex f,  QModelIndex l);
 
 private:
     float mapColorDiscret = 1;
@@ -58,11 +64,15 @@ private:
     float *horizontalHeaderData = nullptr;
     float *verticalHeaderData = nullptr;
 
-
+QVector<int> xxx{Qt::BackgroundRole};
 
     //============== tracer ====================
     Tracer_marker2 current_marker = {};
     Tracer_marker2 pred_marker = {};
+    bool traceActive = false;                  // live values have arrived
+    int liveRow = -1;                          // cell nearest to the engine's operating point
+    int liveCol = -1;
+    QSet<int> editedCells;                     // cells written to RAM this session
 
     QBrush background(int x, int y);
     void setBackground(int x, int y, QBrush color);
@@ -84,7 +94,7 @@ private:
 
 
 signals:    
-    void updateRAM(abstractMemoryScaled);
+    void updateRAM(offsetMemory);
     void upd();
 
 };

@@ -13,10 +13,11 @@ mapModel::mapModel(QObject *parent, Map *decl, QVector<QColor> *colormap) : QAbs
 
 mapModel::~mapModel()
 {
-    delete horizontalHeaderData;
-    delete verticalHeaderData;
-    delete mapData2;
-    delete backgroundColorMap;
+//    qDebug() << declaration->Name << "mapModel::~mapModel";
+    delete[] horizontalHeaderData;
+    delete[] verticalHeaderData;
+    delete[] mapData2;
+    delete[] backgroundColorMap;
 }
 
 int mapModel::rowCount(const QModelIndex &parent) const
@@ -50,6 +51,20 @@ QVariant mapModel::data(const QModelIndex &index, int role) const
         //return getColor(value, declaration->rom_scaling.min, mapColorDiscret);
     }
         break;
+    case Qt::ForegroundRole:
+    {
+        // Readable on any colour map and in light or dark theme
+        if (backgroundColorMap == nullptr || backgroundColorMap[offset].style() == Qt::NoBrush)
+            return QVariant();
+        const QColor c = backgroundColorMap[offset].color();
+        const int luma = (299 * c.red() + 587 * c.green() + 114 * c.blue()) / 1000;
+        return QBrush(luma > 140 ? QColor(15, 15, 15) : QColor(245, 245, 245));
+    }
+        break;
+    case Qt::UserRole + 1:      // the cell the engine is in now
+        return traceActive && index.row() == liveRow && index.column() == liveCol;
+    case Qt::UserRole + 2:      // written to RAM this session
+        return editedCells.contains(offset);
     case Qt::UserRole: return value; break;
     }
     return QVariant();
@@ -60,11 +75,12 @@ bool mapModel::setData(const QModelIndex &index, const QVariant &value, int role
     switch(role){
     case Qt::EditRole :
         float val = value.toFloat();
+        c_updateRAM(val, index);
         int offset = index.row() * declaration->X_axis.elements + index.column();
         mapData2[offset] = val;
+        editedCells.insert(offset);
         backgroundColorMap[offset] = getColor(val, declaration->rom_scaling.min, mapColorDiscret);
-        c_updateRAM(val, index);
-        emit dataChanged(index, index);
+//        emit dataChanged(index, index);
         break;
     }
     return true;
@@ -144,17 +160,16 @@ QBrush mapModel::getColor(float value, int min, float ColorDiscret) const
     QBrush Background(coloringMap->at(colorIndex));
     return Background;
 }
-//говнокод, подумай об этом
+
 void mapModel::fillMap(QVector<float> *map)
 {
     int count = declaration->X_axis.elements * declaration->Y_axis.elements;
     uint c = 0;
-    //qDebug() << "fillMap map.size" << map->size();
+
     if ( declaration->swapxy )
         for (int y = 0; y < declaration->Y_axis.elements; y++)
             for (int x = 0; x < declaration->X_axis.elements; x++)
             {
-                // qDebug() << "fillMap c" << (y * declaration->X_axis.elements + x);
                 float value = (*map)[ (x * declaration->Y_axis.elements + y)];
                 mapData2[c] = value;
                 backgroundColorMap[c] = getColor(value, declaration->rom_scaling.min, mapColorDiscret);
@@ -164,11 +179,10 @@ void mapModel::fillMap(QVector<float> *map)
         memcpy(mapData2, map->data(), count * sizeof (float));
         for (int i = 0; i < count; i++)
         {
-            backgroundColorMap[c] = getColor(mapData2[i], declaration->rom_scaling.min, mapColorDiscret);
+            backgroundColorMap[i] = getColor(mapData2[i], declaration->rom_scaling.min, mapColorDiscret);
         }
-        //qDebug() << "fillMap memcpy";
-    }
 
+    }
 
     ////------------------- сохраняем текущее положение для след расчета -------------------------------------------
     saveTracer();
@@ -198,9 +212,8 @@ void mapModel::c_updateRAM(float value, const QModelIndex &index)
         offset = index.row() * declaration->X_axis.elements + index.column();
     }
 
-    abstractMemoryScaled buff(&declaration->rom_scaling, value);
-    qDebug()<< "mapModel::c_updateRAM" << index.row() << index.column() << buff.toHex(':');
-    //qDebug() <<"hop";
+    offsetMemory buff(&declaration->rom_scaling, value);
+//    qDebug()<< "mapModel::c_updateRAM" << index.row() << index.column() << buff.toHex(':');
     offset *= declaration->rom_scaling.getElementSize();
     buff.addr = declaration->addr + offset;
 
@@ -209,25 +222,35 @@ void mapModel::c_updateRAM(float value, const QModelIndex &index)
 
 void mapModel::logReady(QVector<float> scaledValue)
 {
-    //qDebug() << "mapModel::logReady scaledValue" << scaledValue;
-    //qDebug() << "mapModel::logReady scaled" << scaledValue.size() << declaration->X_axis.ram_mut_number << declaration->Y_axis.ram_mut_number;
-
-    float x = scaledValue[declaration->X_axis.ram_mut_number];
-    float y = scaledValue.at(declaration->Y_axis.ram_mut_number);
-    //tracer_calc( 100,  2000);
+    const int xi = declaration->X_axis.ram_mut_number, yi = declaration->Y_axis.ram_mut_number;
+    if (xi < 0 || xi >= scaledValue.size() || yi < 0 || yi >= scaledValue.size())
+        return;                           // RAM_mut_number does not fit the live block of this definition file
+    float x = scaledValue[xi];
+    float y = scaledValue.at(yi);
     tracer_calc( x,  y);
+}
 
-
+void mapModel::updArea(QModelIndex f, QModelIndex l)
+{
+emit dataChanged(f, l);
 }
 
 QBrush mapModel::background(int x, int y)
 {
+    if(x > declaration->X_axis.elements-1)
+        x = declaration->X_axis.elements-1;
+    if(y > declaration->Y_axis.elements-1)
+        y = declaration->Y_axis.elements-1;
     int offset = y * declaration->X_axis.elements + x;
     return backgroundColorMap[offset];
 }
 
 void mapModel::setBackground(int x, int y, QBrush color)
 {
+    if(x > declaration->X_axis.elements-1)
+        x = declaration->X_axis.elements-1;
+    if(y > declaration->Y_axis.elements-1)
+        y = declaration->Y_axis.elements-1;
     int offset = y * declaration->X_axis.elements + x;
     backgroundColorMap[offset] = color;
 }
@@ -235,14 +258,22 @@ void mapModel::setBackground(int x, int y, QBrush color)
 extern QElapsedTimer t;
 void mapModel::tracer_calc(float x, float y)
 {
-    //qDebug() << "mapModel::tracer_calc: " << QString::number( t.nsecsElapsed()/1000000.0) << declaration->Name;
-
-    // QElapsedTimer t;
-    //        t.start();
     //----------------------- вычисляем координаты маркера------------------------------------------------
+    const int oldRow = liveRow, oldCol = liveCol;
     current_marker.X = axis_lookup(x, horizontalHeaderData, declaration->X_axis.elements);
     current_marker.Y = axis_lookup(y, verticalHeaderData, declaration->Y_axis.elements);
-    //qDebug() << "current_marker.X" << current_marker.X;
+    // live cell = the nearer of the two breakpoints on each axis
+    liveCol = current_marker.X;
+    liveRow = current_marker.Y;
+    if (current_marker.X + 1 < declaration->X_axis.elements &&
+        x > (horizontalHeaderData[current_marker.X] + horizontalHeaderData[current_marker.X + 1]) / 2)
+        liveCol++;
+    if (current_marker.Y + 1 < declaration->Y_axis.elements &&
+        y > (verticalHeaderData[current_marker.Y] + verticalHeaderData[current_marker.Y + 1]) / 2)
+        liveRow++;
+    traceActive = true;
+    if (oldRow >= 0 && (oldRow != liveRow || oldCol != liveCol))
+        emit dataChanged(index(oldRow, oldCol), index(oldRow, oldCol));
     //----------------------- блокируем обновления редакции ----------------------------------------------------------
 //    blockSignals( true );
     // Если координаты маркера не менялись то нет нужды сохранять основные цвета и перерисовывать предыдущий
@@ -251,7 +282,6 @@ void mapModel::tracer_calc(float x, float y)
     {
         //        bool save_trace = false;
         //        if (!save_trace)
-        //
         //------------------- гашение предыдущего маркера таблицы ----------------------------------------------------
         renderTracer(&pred_marker);
         //------------------- сохраняем текущее положение для след расчета -------------------------------------------
@@ -263,14 +293,10 @@ void mapModel::tracer_calc(float x, float y)
     renderTracer(&current_marker);
     //----------------------- разблокируем обновления редакции -------------------------------------------------------
 //    blockSignals(false);//
-
-    //qDebug() << "current_marker" << current_marker.X << current_marker.Y << current_marker.X+1 << current_marker.Y+1;
     auto i = index(current_marker.Y, current_marker.X);
-
     auto j = index(current_marker.Y+1, current_marker.X+1);
 //qDebug() << "mapModel::tracer_calc indexes" << i.flags() << j;
     emit dataChanged(i, j, QVector<int>{Qt::BackgroundRole});
-
 }
 
 void mapModel::saveTracer()
@@ -285,7 +311,6 @@ void mapModel::saveTracer()
         {
             pred_marker.color[c++] = background(current_marker.X + Xj, current_marker.Y + Yi).color();
         }
-    //    qDebug() << "saveTracer: " << QString::number( t.nsecsElapsed());
 }
 
 void mapModel::renderTracer(Tracer_marker2 *marker)
@@ -301,7 +326,6 @@ void mapModel::renderTracer(Tracer_marker2 *marker)
             //                if( _item != nullptr )
             setBackground(marker->X + Xj, marker->Y + Yi, QBrush(marker->color[ c++ ]));
         }
-    //   qDebug() << "render: " << QString::number( t.nsecsElapsed());
 }
 
 void mapModel::getSaturation(float x, float y)

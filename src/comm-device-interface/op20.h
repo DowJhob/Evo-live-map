@@ -1,38 +1,27 @@
 #ifndef OP20_H
 #define OP20_H
 
-#include "j2534-interface.h"
-#include "src/wideband/commdevicewb-interface.h"
+#include <QTimer>
 
-class OP20 : public commDeviceWB, public j2534_interface
+#include "j2534-comm.h"
+#include "src/wideband/WB_I_ComDev.h"
+
+class OP20 : public j2534_comm//, public commDeviceWB
 {
     //Q_OBJECT
 public:
-    OP20(QString dllName = nullptr, QString DeviceDesc = "", QString DeviceUniqueID = "");
+    OP20(QObject *parent, QString dllName = nullptr, QString DeviceDesc = "", QString DeviceUniqueID = "");
     ~OP20();
+    commDeviceWB* tactrixWBinstance = nullptr;
 
-    bool isClosed();
-
-    bool openWB(uint baudRate);
-
-    bool connectWB(uint baudRate);
-
-    bool closeWB();
-
-    QByteArray readWB();
-
-//public slots:
-
-//private slots:
-
-private:
-    QTimer *pollTimer;
+    bool inUse = false;
+    bool WBinUse = false;
     unsigned long chanID_INNO = 0;
 
-    Message rxmsg;
-    Message msgMask, msgPattern;
-    unsigned long msgId;
-    unsigned long numRxMsg = 1;
+    bool open();
+    bool close();
+
+private:
 
 //signals:
 
