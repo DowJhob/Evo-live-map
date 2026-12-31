@@ -22,6 +22,13 @@ public:
 
     void getPresentCommDevices();
 
+    // Call after moving this widget to a new parent: its window handle may change,
+    // and USB plug/unplug messages are registered per window handle.
+    void reRegisterNotifications()
+    {
+        notifyRegister(reinterpret_cast<HWND>(winId()));
+    }
+
 public slots:
     void fillECU_Models(QMap<ecuModelType, QString> *availECUmodels);
     void fillAvailProtos(QMap<DMA_ProtoType, QString> *availProtos);
