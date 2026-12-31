@@ -14,7 +14,7 @@ ecuManagerWidget::ecuManagerWidget(MainWindow *parent, ecu *ECU, commDevicesCont
 
     addSeparator();
 
-    addWidget(&commDevsMngrWgt);
+    // The adapter / ECU / wideband settings are shown on the Connect & Setup tab (MainWindow::setSetupWidget).
 
     // cpW._ecuModelManager.ecu_thread = ECU->readThread;
 
@@ -23,7 +23,9 @@ ecuManagerWidget::ecuManagerWidget(MainWindow *parent, ecu *ECU, commDevicesCont
     // addWidget(&wbWgt);
 
     setSizePolicy(QSizePolicy::Minimum, QSizePolicy::Preferred);
-    setIconSize(QSize(200, 200));
+    setIconSize(QSize(28, 28));
+    setMovable(false);
+    setWindowTitle("ECU");
     setToolButtonStyle(Qt::ToolButtonTextUnderIcon);   // show the action names under the icons
 
     commDevsMngrWgt.deviceLostState();
