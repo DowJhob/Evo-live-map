@@ -7,6 +7,7 @@ use std::io::{BufRead, BufReader, Write};
 use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::Mutex;
 use tauri::{AppHandle, Emitter, Manager, State, WebviewUrl, WebviewWindowBuilder, WindowEvent};
+use tauri_plugin_dialog::DialogExt;
 
 #[derive(Default)]
 struct Core {
@@ -88,10 +89,64 @@ async fn open_map_window(app: AppHandle, index: u32, title: String) -> Result<()
     Ok(())
 }
 
+fn core_dir() -> Option<std::path::PathBuf> {
+    std::env::current_exe().ok()?.parent().map(|p| p.join("core"))
+}
+
+// File dialogs (async: they block until the user picks a file)
+#[tauri::command]
+async fn pick_open(app: AppHandle, title: String, filter: String, exts: Vec<String>, start: Option<String>) -> Option<String> {
+    let refs: Vec<&str> = exts.iter().map(|s| s.as_str()).collect();
+    let mut d = app.dialog().file().set_title(title).add_filter(filter, &refs);
+    if start.as_deref() == Some("xml") {
+        if let Some(dir) = core_dir() {
+            d = d.set_directory(dir.join("xml"));
+        }
+    } else if let Some(dir) = start.filter(|s| !s.is_empty()) {
+        d = d.set_directory(dir);
+    }
+    d.blocking_pick_file()
+        .and_then(|p| p.into_path().ok())
+        .map(|p| p.display().to_string())
+}
+
+#[tauri::command]
+async fn pick_save(app: AppHandle, title: String, filter: String, exts: Vec<String>, name: String, dir: Option<String>) -> Option<String> {
+    let refs: Vec<&str> = exts.iter().map(|s| s.as_str()).collect();
+    let mut d = app.dialog().file().set_title(title).add_filter(filter, &refs).set_file_name(name);
+    if let Some(dir) = dir.filter(|s| !s.is_empty()) {
+        d = d.set_directory(dir);
+    }
+    d.blocking_save_file()
+        .and_then(|p| p.into_path().ok())
+        .map(|p| p.display().to_string())
+}
+
+// Show a file (selected) or a folder in Explorer
+#[tauri::command]
+fn open_path(path: String) -> Result<(), String> {
+    let mut cmd = Command::new("explorer");
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        if std::path::Path::new(&path).is_file() {
+            cmd.raw_arg(format!("/select,\"{}\"", path));
+        } else {
+            cmd.arg(&path);
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        cmd.arg(&path);
+    }
+    cmd.spawn().map(|_| ()).map_err(|e| e.to_string())
+}
+
 fn main() {
     tauri::Builder::default()
+        .plugin(tauri_plugin_dialog::init())
         .manage(Core::default())
-        .invoke_handler(tauri::generate_handler![core_start, core_send, open_map_window])
+        .invoke_handler(tauri::generate_handler![core_start, core_send, open_map_window, pick_open, pick_save, open_path])
         .on_window_event(|window, event| {
             if let WindowEvent::Destroyed = event {
                 let label = window.label().to_string();
