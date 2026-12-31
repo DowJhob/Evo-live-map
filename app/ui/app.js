@@ -46,6 +46,12 @@ const S = {
   logger: { recording: false, path: '', rows: 0, seconds: 0 },
   chartSel: store.get('chartSel', []),
   hist: [],
+  // EvoScan channels (Logger)
+  lc: { found: [], files: [], items: [], skipped: [], mutTable: '', direct: false },
+  lcSeen: false, lcSelSent: false, lmon: null, lcFilter: '',
+  logFiles: store.get('logFiles', null), logSel: store.get('logSel', null),
+  charts: store.get('charts', []),
+  lv: {}, lhz: 0, ehist: [],
   patcher: { xml: '', rom: '', romSize: 0, dirty: false, patches: [] },
   patchSel: null, forceArm: null, overwriteArm: false,
 };
@@ -152,6 +158,8 @@ function resetRam() {
 
 function renderPage() {
   S.editing = false;
+  const mon = S.tab === 'logger';            // the Logger tab keeps EvoScan values coming for its charts
+  if (S.coreAlive && !POPOUT && mon !== S.lmon) { S.lmon = mon; send({ cmd: 'logMonitor', on: mon }); }
   const p = $('#page');
   if (S.tab === 'connect') { p.innerHTML = connectHtml(); bindConnect(); renderLog(); }
   else if (S.tab === 'live') { p.innerHTML = liveHtml(); bindLive(); }
@@ -470,6 +478,8 @@ function onCore(payload) {
       if (POPOUT) break;
       if (S.models.length && !S.models.some(m => m.id === S.modelId)) S.modelId = S.models[0].id;
       send({ cmd: 'setModel', id: S.modelId });
+      send({ cmd: 'logFiles' });
+      S.lmon = S.tab === 'logger'; send({ cmd: 'logMonitor', on: S.lmon });
       renderBar(); if (S.tab === 'connect') renderPage();
       break;
     case 'devices': onDevices(msg.items || []); break;
@@ -500,6 +510,8 @@ function onCore(payload) {
       if (S.tab === 'patcher') renderPage();
       break;
     case 'log': if (!POPOUT) addLog(msg.level, msg.text); break;
+    case 'logChannels': if (!POPOUT) onLogChannels(msg); break;
+    case 'logValues': if (!POPOUT) onLogValues(msg); break;
     case 'coreExit':
       S.coreAlive = false; S.connected = false; S.connecting = false;
       if (!POPOUT) { addLog('warn', 'livemap-core stopped. Restart the app to reconnect.'); renderBar(); }
@@ -561,56 +573,168 @@ function renderPopout() {
 // ------------------------------------------------------------------ logger
 
 const HIST_S = 120;
-function pushHistory(v) {
+const I_CHART = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M3 3v18h18M7 15l4-4 3 3 6-6"/></svg>';
+function pushHistory(v) {          // live RAM values
   const now = performance.now() / 1000;
   S.hist.push({ t: now, v: v });
   while (S.hist.length && now - S.hist[0].t > HIST_S) S.hist.shift();
 }
+function pushEvoHistory(v) {       // EvoScan channels
+  const now = performance.now() / 1000;
+  S.ehist.push({ t: now, v: v });
+  while (S.ehist.length && now - S.ehist[0].t > HIST_S) S.ehist.shift();
+}
 function mutList() { return Object.entries(S.mut).map(([n, name]) => ({ n: +n, name })).sort((a, b) => a.n - b.n); }
 function fmtDur(s) { s = Math.floor(s || 0); const m = Math.floor(s / 60); return m + ':' + String(s % 60).padStart(2, '0'); }
+function fmtVal(v) { return v === null || v === undefined || !isFinite(v) ? '--' : fmtLive(v); }
+function chartId(k) { return 'k' + Array.from(k).map(c => c.charCodeAt(0).toString(36)).join(''); }
+// Chart keys: 'es:<LogReference>' for EvoScan channels, 'ram:<n>' for the live RAM values.
+function chartInfo(k) {
+  if (k.startsWith('es:')) {
+    const ref = k.slice(3), c = S.lc.items.find(i => i.ref === ref);
+    return c ? { name: c.name, unit: c.unit, hist: S.ehist, get: v => v[ref] } : null;
+  }
+  const n = +k.slice(4);
+  return S.mut[n] !== undefined ? { name: S.mut[n], unit: '', hist: S.hist, get: v => v[n] } : null;
+}
+function evoDefaultFile() {
+  const f = S.lc.found || [];
+  return f.find(p => /MUTII EFI\.xml$/i.test(p)) || f.find(p => /MUTII/i.test(p)) || '';
+}
+function onLogChannels(msg) {
+  const first = !S.lcSeen;
+  S.lcSeen = true;
+  S.lc = msg;
+  if (first && !msg.files.length) {
+    const files = S.logFiles && S.logFiles.length ? S.logFiles : [evoDefaultFile()].filter(Boolean);
+    if (files.length) { send({ cmd: 'logLoad', files }); return; }
+  }
+  if (msg.items.length && !S.lcSelSent) {
+    S.lcSelSent = true;
+    if (!msg.items.some(i => i.on)) {
+      const refs = S.logSel || msg.items.filter(i => i.def).map(i => i.ref);
+      if (refs.length) { send({ cmd: 'logSelect', refs }); return; }
+    }
+  }
+  if (S.tab === 'logger') renderPage();
+}
+let evoQueued = false;
+function onLogValues(msg) {
+  S.lv = msg.v || {}; S.lhz = msg.hz || 0;
+  pushEvoHistory(S.lv);
+  if (S.tab === 'logger' && !evoQueued) { evoQueued = true; requestAnimationFrame(() => { evoQueued = false; updateLoggerLive(); }); }
+}
+function setLogFiles(files) {
+  files = files.filter(Boolean).filter((f, i, a) => a.indexOf(f) === i);
+  S.logFiles = files; store.set('logFiles', files);
+  send({ cmd: 'logLoad', files });
+}
+function setLogSel(refs) {
+  S.logSel = refs; store.set('logSel', refs);
+  S.lc.items.forEach(i => { i.on = refs.includes(i.ref); });
+  send({ cmd: 'logSelect', refs });
+}
+function evoListHtml() {
+  const f = S.lcFilter.trim().toLowerCase();
+  const items = S.lc.items.filter(i => !f || (i.name + ' ' + i.ref + ' ' + i.id).toLowerCase().includes(f));
+  const lock = S.logger.recording ? ' disabled' : '';
+  if (!S.lc.items.length) return '<div class="hint">' + (S.lc.files.length ? 'No MUT channels in these files.' : 'Choose an EvoScan file above.') + '</div>';
+  if (!items.length) return '<div class="hint">No channel matches the filter.</div>';
+  return items.map(i => {
+    const k = 'es:' + i.ref, id = chartId(k);
+    const tip = i.name + ' · MUT ' + i.id + (i.addr ? ' → ' + i.addr : '') + (i.eval ? ' · ' + i.eval : '') + (i.notes ? '\n\n' + i.notes : '');
+    return '<div class="chan" title="' + esc(tip) + '"><label><input type="checkbox" data-es="' + esc(i.ref) + '"' + (i.on ? ' checked' : '') + lock + '>' +
+      '<span class="nm">' + esc(i.name) + '</span><span class="mid">' + esc(i.id) + '</span></label>' +
+      '<span class="po" id="ev-' + id + '">' + fmtVal(S.lv[i.ref]) + '</span><span class="un">' + esc(i.unit) + '</span>' +
+      '<button class="ib cb' + (S.charts.includes(k) ? ' on' : '') + '" data-chart="' + esc(k) + '" title="Chart" aria-label="Chart ' + esc(i.name) + '">' + I_CHART + '</button></div>';
+  }).join('');
+}
 function loggerHtml() {
-  const L = S.logger, chans = mutList();
-  const sel = S.chartSel.filter(n => chans.some(c => c.n === n));
-  const cards = sel.length
-    ? sel.map(n => { const c = chans.find(x => x.n === n); return '<div class="chart"><div class="chart-h"><b>' + esc(c.name) + '</b><span class="cv" id="cv-' + n + '">--</span></div><canvas id="cc-' + n + '"></canvas></div>'; }).join('')
-    : '<div class="empty">' + (S.connected ? 'Tick channels on the left to chart them.' : 'Connect to the ECU to see live values.') + '</div>';
+  const L = S.logger, lc = S.lc;
+  const evoOn = lc.items.filter(i => i.on);
+  const ready = !!lc.mutTable;
+  const charts = S.charts.filter(k => chartInfo(k));
+  const cards = charts.length
+    ? charts.map(k => { const c = chartInfo(k), id = chartId(k); return '<div class="chart"><div class="chart-h"><b>' + esc(c.name) + '</b><span class="cv" id="cv-' + id + '">--</span><span class="cu">' + esc(c.unit) + '</span></div><canvas id="cc-' + id + '"></canvas></div>'; }).join('')
+    : '<div class="empty">' + (S.connected ? 'Click the chart button next to a channel to chart it here.' : 'Connect to the ECU to see live values.') + '</div>';
+  const how = !S.connected && !L.recording ? 'Connect to the ECU first.'
+    : ready && evoOn.length ? 'Logs the ' + evoOn.length + ' ticked EvoScan channel' + (evoOn.length > 1 ? 's' : '') + ' straight from ECU memory over DMA, to a CSV in EvoScan\'s format.'
+    : lc.items.length ? (ready ? 'Tick EvoScan channels below. With none ticked, the live RAM values are logged.' : 'The MUT table is not available for this ROM, so the live RAM values are logged.')
+    : 'Logs the live RAM values. Load an EvoScan file below to log any MUT channel.';
+  const found = (lc.found || []).map(p => opt(p, baseName(p), lc.files[0] === p)).join('');
+  const chips = lc.files.map((p, i) => '<span class="fchip" title="' + esc(p) + '">' + esc(baseName(p)) + '<button class="ib" data-rmfile="' + i + '" title="Remove" aria-label="Remove ' + esc(baseName(p)) + '">' + I_X + '</button></span>').join('');
+  const lock = L.recording ? ' disabled' : '';
+  const table = lc.mutTable ? 'MUT table at 0x' + esc(lc.mutTable) + (lc.direct ? ' · direct reads' : '') + ' · ' + evoOn.length + ' of ' + lc.items.length + ' ticked'
+    : S.connected ? 'MUT table not found for this ROM: EvoScan channels cannot be read.' : 'The ROM\'s MUT table is checked when you connect.';
+  const ram = mutList();
   return '<div class="side wide">' +
       '<div class="card"><div class="card-h">Recording' + (L.recording ? '<span class="rec">● REC</span>' : '') + '</div>' +
         '<button class="btn ' + (L.recording ? 'stop' : 'go') + ' big wide" id="bRec"' + (S.connected || L.recording ? '' : ' disabled') + '>' + (L.recording ? 'Stop logging' : 'Start logging') + '</button>' +
-        '<div class="hint">' + (S.connected ? 'Saves every live value from the ECU, at the full update rate, to a CSV file you can open in Excel or a log viewer.' : 'Connect to the ECU first.') + '</div>' +
+        '<div class="hint">' + esc(how) + '</div>' +
         '<div class="kv"><span>Time</span><b id="lgTime">' + fmtDur(L.seconds) + '</b></div>' +
         '<div class="kv"><span>Rows</span><b id="lgRows">' + L.rows + '</b></div>' +
+        '<div class="kv"><span>Rate</span><b id="lgHz">--</b></div>' +
         '<div class="kv col"><span>File</span><b class="path" id="lgPath">' + esc(L.path || 'Documents\\Evo Live Map\\Logs') + '</b></div>' +
         '<button class="btn" id="bOpenLog"' + (L.path ? '' : ' disabled') + '>Show in folder</button>' +
       '</div>' +
-      '<div><div class="sect">Channels to chart</div>' + (chans.length
-        ? chans.map(c => '<label class="mapitem"><input type="checkbox" data-chan="' + c.n + '"' + (sel.includes(c.n) ? ' checked' : '') + '><span class="nm">' + esc(c.name) + '</span><span class="po" id="lvv-' + c.n + '"></span></label>').join('')
-        : '<div class="hint">The channel list comes from the definition file once connected.</div>') + '</div>' +
+      '<div class="card"><div class="card-h">EvoScan channels</div>' +
+        '<label class="f">EvoScan file<select id="selEvo"' + lock + '>' + (found || opt('', 'No EvoScan DataSettings folder found', true)) + (found && !lc.files.length ? opt('', 'Choose a file…', true) : '') + '</select></label>' +
+        '<div class="row"><button class="btn" id="bEvoBrowse"' + lock + '>Browse…</button><button class="btn" id="bEvoAdd"' + lock + ' title="Add items from another file, for example your FreeFuel MUT items">Add file…</button></div>' +
+        (chips ? '<div class="fchips">' + chips + '</div>' : '') +
+        '<div class="hint">' + table + '</div>' +
+        (lc.skipped.length ? '<div class="hint">Not read from ECU memory: ' + esc(lc.skipped.slice(0, 6).join(', ')) + (lc.skipped.length > 6 ? ' and ' + (lc.skipped.length - 6) + ' more' : '') + '.</div>' : '') +
+        '<div class="row"><input type="search" id="evoFilter" placeholder="Filter channels" value="' + esc(S.lcFilter) + '"><button class="btn sm" id="bEvoDef"' + lock + ' title="Tick the channels EvoScan logs by default">Defaults</button><button class="btn sm" id="bEvoNone"' + lock + '>None</button></div>' +
+        '<div class="chans" id="evoList">' + evoListHtml() + '</div>' +
+      '</div>' +
+      '<div><div class="sect">Live RAM values</div>' + (ram.length
+        ? ram.map(c => { const k = 'ram:' + c.n; return '<div class="chan"><label><span class="nm">' + esc(c.name) + '</span></label><span class="po" id="lvv-' + c.n + '"></span><span class="un"></span><button class="ib cb' + (S.charts.includes(k) ? ' on' : '') + '" data-chart="' + k + '" title="Chart" aria-label="Chart ' + esc(c.name) + '">' + I_CHART + '</button></div>'; }).join('')
+        : '<div class="hint">These come from the definition file once connected.</div>') + '</div>' +
     '</div>' +
     '<div class="work"><div class="charts">' + cards + '</div></div>';
+}
+function bindEvoList() {
+  $$('#evoList [data-es]').forEach(cb => cb.onchange = () => {
+    const refs = S.lc.items.filter(i => (i.ref === cb.dataset.es ? cb.checked : i.on)).map(i => i.ref);
+    setLogSel(refs);
+  });
+  $$('#page [data-chart]').forEach(b => b.onclick = () => {
+    const k = b.dataset.chart;
+    S.charts = S.charts.includes(k) ? S.charts.filter(x => x !== k) : S.charts.concat(k);
+    store.set('charts', S.charts); renderPage();
+  });
 }
 function bindLogger() {
   const r = $('#bRec'); if (r) r.onclick = () => send({ cmd: S.logger.recording ? 'loggerStop' : 'loggerStart' });
   const o = $('#bOpenLog'); if (o) o.onclick = () => invoke('open_path', { path: S.logger.path }).catch(e => addLog('warn', 'Could not open the folder: ' + e));
-  $$('#page [data-chan]').forEach(cb => cb.onchange = () => {
-    const n = +cb.dataset.chan;
-    if (cb.checked) { if (!S.chartSel.includes(n)) S.chartSel.push(n); } else S.chartSel = S.chartSel.filter(x => x !== n);
-    store.set('chartSel', S.chartSel); renderPage();
-  });
+  const pick = () => invoke('pick_open', { title: 'Choose an EvoScan data file', filter: 'EvoScan files', exts: ['xml'], start: dirName(S.lc.files[0] || S.lc.found[0] || '') }).catch(e => { addLog('warn', String(e)); return null; });
+  const sel = $('#selEvo'); if (sel) sel.onchange = () => { if (sel.value) setLogFiles([sel.value].concat(S.lc.files.slice(1))); };
+  const br = $('#bEvoBrowse'); if (br) br.onclick = async () => { const p = await pick(); if (p) setLogFiles([p].concat(S.lc.files.slice(1))); };
+  const ad = $('#bEvoAdd'); if (ad) ad.onclick = async () => { const p = await pick(); if (p) setLogFiles(S.lc.files.concat(p)); };
+  $$('#page [data-rmfile]').forEach(b => b.onclick = () => { const i = +b.dataset.rmfile; setLogFiles(S.lc.files.filter((f, j) => j !== i)); });
+  const d = $('#bEvoDef'); if (d) d.onclick = () => { setLogSel(S.lc.items.filter(i => i.def).map(i => i.ref)); renderPage(); };
+  const n = $('#bEvoNone'); if (n) n.onclick = () => { setLogSel([]); renderPage(); };
+  const f = $('#evoFilter'); if (f) f.oninput = () => { S.lcFilter = f.value; $('#evoList').innerHTML = evoListHtml(); bindEvoList(); };
+  bindEvoList();
+  updateLoggerLive();
 }
 function updateLoggerLive() {
   const L = S.logger;
   const tEl = $('#lgTime'); if (tEl) tEl.textContent = fmtDur(L.seconds);
   const rEl = $('#lgRows'); if (rEl) rEl.textContent = L.rows;
+  const hz = L.recording && L.mode === 'evoscan' ? (L.hz || S.lhz) : S.lhz;
+  const hEl = $('#lgHz'); if (hEl) hEl.textContent = hz ? hz.toFixed(1) + ' samples/s' : (L.recording && L.mode === 'ram' ? 'live RAM rate' : '--');
+  for (const i of S.lc.items) { const e = document.getElementById('ev-' + chartId('es:' + i.ref)); if (e) e.textContent = fmtVal(S.lv[i.ref]); }
   const v = S.live;
   for (const c of mutList()) { const e = document.getElementById('lvv-' + c.n); if (e && c.n < v.length) e.textContent = fmtLive(v[c.n]); }
   drawCharts();
 }
 function drawCharts() {
   const now = performance.now() / 1000, span = 60;
-  for (const n of S.chartSel) {
-    const cv = document.getElementById('cc-' + n); if (!cv) continue;
-    const val = document.getElementById('cv-' + n);
+  for (const k of S.charts) {
+    const info = chartInfo(k); if (!info) continue;
+    const id = chartId(k);
+    const cv = document.getElementById('cc-' + id); if (!cv) continue;
+    const val = document.getElementById('cv-' + id);
     const dpr = window.devicePixelRatio || 1, w = cv.clientWidth, h = cv.clientHeight;
     if (!w || !h) continue;
     if (cv.width !== Math.round(w * dpr) || cv.height !== Math.round(h * dpr)) { cv.width = Math.round(w * dpr); cv.height = Math.round(h * dpr); }
@@ -619,24 +743,46 @@ function drawCharts() {
     g.clearRect(0, 0, w, h);
     g.strokeStyle = '#262D38'; g.lineWidth = 1;
     for (let i = 1; i < 4; i++) { const y = Math.round(h * i / 4) + 0.5; g.beginPath(); g.moveTo(0, y); g.lineTo(w, y); g.stroke(); }
-    const pts = S.hist.filter(p => now - p.t <= span && n < p.v.length);
+    const pts = info.hist.filter(p => now - p.t <= span && isFinite(info.get(p.v)));
     if (!pts.length) { if (val) val.textContent = '--'; continue; }
     let lo = Infinity, hi = -Infinity;
-    for (const p of pts) { const x = p.v[n]; if (x < lo) lo = x; if (x > hi) hi = x; }
+    for (const p of pts) { const x = info.get(p.v); if (x < lo) lo = x; if (x > hi) hi = x; }
     const rlo = lo, rhi = hi;
     if (hi - lo < 1e-6) { hi += 1; lo -= 1; }
     const pad = (hi - lo) * 0.1; lo -= pad; hi += pad;
     g.strokeStyle = '#F5A524'; g.lineWidth = 1.5; g.beginPath();
-    pts.forEach((p, i) => { const x = w - (now - p.t) / span * w, y = h - (p.v[n] - lo) / (hi - lo) * h; if (i) g.lineTo(x, y); else g.moveTo(x, y); });
+    pts.forEach((p, i) => { const x = w - (now - p.t) / span * w, y = h - (info.get(p.v) - lo) / (hi - lo) * h; if (i) g.lineTo(x, y); else g.moveTo(x, y); });
     g.stroke();
     g.fillStyle = '#9AA4B2'; g.font = '11px Consolas, monospace';
     g.fillText('max ' + fmtLive(rhi), 6, 14); g.fillText('min ' + fmtLive(rlo), 6, h - 6);
-    if (val) val.textContent = fmtLive(pts[pts.length - 1].v[n]);
+    if (val) val.textContent = fmtLive(info.get(pts[pts.length - 1].v));
   }
 }
 
 // ------------------------------------------------------------------ patcher
 
+const PATCH_HELP = '<div class="card help-card"><div class="card-h">How patches work</div>' +
+  '<p>A patch swaps a run of bytes in the ROM <b>file</b> between two known versions: the original bytes and the patched bytes. Nothing is sent to the car: flash the saved .bin with ECUFlash afterwards.</p>' +
+  '<div class="sect">In the definition XML</div>' +
+  '<p>Each patch is two parts: a <code>bloblist</code> scaling holding both versions, and a table saying where they go. It can be its own small XML, or part of a full ECUFlash definition (only bloblist tables appear here).</p>' +
+  '<pre class="code">' + esc('<scaling name="MyPatch" storagetype="bloblist">\n  <data name="Original" value="2F86 6F22 7FFC"/>\n  <data name="Patched"  value="D001 402B 0009"/>\n</scaling>\n\n<table name="My patch" category="Patches"\n       address="4C000" scaling="MyPatch"/>') + '</pre>' +
+  '<ul class="tight">' +
+    '<li><code>address</code> is the offset in the ROM file, in hex without 0x (as in ECUFlash).</li>' +
+    '<li><code>Original</code> and <code>Patched</code> are hex bytes, the same length. Spaces are ignored.</li>' +
+    '<li>The table\'s <code>scaling</code> must match the scaling\'s <code>name</code>.</li>' +
+    '<li><code>category</code> groups patches in the list.</li>' +
+    '<li>ECUFlash-style names work too: <code>Stock</code>/<code>Patched</code>, <code>Off</code>/<code>On</code>, <code>Disabled</code>/<code>Enabled</code>.</li>' +
+  '</ul>' +
+  '<div class="sect">Example: a one-byte switch</div>' +
+  '<pre class="code">' + esc('<scaling name="OffOn" storagetype="bloblist">\n  <data name="Off" value="00"/>\n  <data name="On"  value="01"/>\n</scaling>\n<table name="Feature enable" category="Options"\n       address="3F0B0" scaling="OffOn"/>') + '</pre>' +
+  '<div class="hint">Example addresses and bytes only. Use the ones from the patch author.</div>' +
+  '<div class="sect">What the status means</div>' +
+  '<ul class="tight">' +
+    '<li><b>Not patched</b>: the ROM has the original bytes. Apply is safe.</li>' +
+    '<li><b>Patched</b>: the ROM already has the patched bytes. Undo restores the originals.</li>' +
+    '<li><b>Matches neither</b>: something else is there: a different ROM version, or another patch got there first. Check before using Apply anyway.</li>' +
+    '<li><b>Outside this ROM</b>: the address is past the end of the file, usually the wrong XML for this ROM.</li>' +
+  '</ul></div>';
 const PSTATUS = { patched: ['Patched', 'ok'], original: ['Not patched', ''], mismatch: ['Matches neither', 'bad'], outside: ['Outside this ROM', 'bad'], noRom: ['Open a ROM', ''] };
 function baseName(p) { return String(p || '').split(/[\\/]/).pop(); }
 function dirName(p) { const s = String(p || ''); const i = Math.max(s.lastIndexOf('\\'), s.lastIndexOf('/')); return i > 0 ? s.slice(0, i) : ''; }
@@ -676,7 +822,7 @@ function patcherHtml() {
           '<button class="btn" id="bPRevert"' + (P.dirty ? '' : ' disabled') + '>Discard changes</button>' +
         '</div><div class="hint">Save as… keeps your original ROM file untouched.</div></div>' +
     '</div>' +
-    '<div class="col-side">' + detail + '</div>' +
+    '<div class="col-side">' + detail + PATCH_HELP + '</div>' +
   '</div></div>';
 }
 function bindPatcher() {

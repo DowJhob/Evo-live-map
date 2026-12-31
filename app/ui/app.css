@@ -155,3 +155,26 @@ body.pop #bar, body.pop #tabs, body.pop #stripWrap { display: none; }
 .mono { font-family: var(--mono); }
 .hex { font-family: var(--mono); font-size: 12px; background: #0A0D11; border: 1px solid var(--line); border-radius: 8px; padding: 8px 10px; word-break: break-all; color: var(--soft); }
 .card .sect { margin: 6px 0 0; }
+
+/* ---- Logger: EvoScan channels ---- */
+.chans { display: flex; flex-direction: column; gap: 2px; max-height: 46vh; overflow: auto; margin: 0 -4px; padding: 0 4px; }
+.chan { display: flex; align-items: center; gap: 6px; padding: 4px 6px; border-radius: 6px; background: var(--panel2, #1C222B); min-height: 30px; }
+.chan label { display: flex; align-items: center; gap: 8px; flex: 1; min-width: 0; cursor: pointer; }
+.chan .nm { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.chan .mid { font: 11px Consolas, monospace; color: #7A8494; }
+.chan .po { font: 12px Consolas, monospace; color: #4FD1C5; min-width: 52px; text-align: right; }
+.chan .un { font-size: 11px; color: #7A8494; min-width: 34px; }
+.ib.cb { width: 26px; height: 26px; }
+.ib.cb.on { color: #F5A524; border-color: #B7791F; background: #3A2A10; }
+.fchips { display: flex; flex-wrap: wrap; gap: 6px; }
+.fchip { display: inline-flex; align-items: center; gap: 4px; padding: 2px 4px 2px 10px; border-radius: 12px; background: #1C222B; border: 1px solid #2F3846; font-size: 12px; }
+.fchip .ib { width: 20px; height: 20px; }
+#evoFilter { flex: 1; min-width: 0; }
+.chart-h .cu { font-size: 11px; color: #7A8494; margin-left: 4px; }
+/* ---- Patcher help ---- */
+.help-card p { margin: 0 0 8px; color: #C3CAD4; line-height: 1.45; }
+.help-card code { font: 12px Consolas, monospace; color: #F5A524; }
+pre.code { margin: 0 0 8px; padding: 10px; background: #0A0D11; border: 1px solid #262D38; border-radius: 8px; font: 12px/1.45 Consolas, monospace; color: #C3CAD4; white-space: pre; overflow-x: auto; }
+ul.tight { margin: 0 0 8px; padding-left: 18px; color: #C3CAD4; line-height: 1.45; }
+ul.tight li { margin: 2px 0; }
+.col-side .help-card { margin-top: 16px; }
