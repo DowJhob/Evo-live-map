@@ -143,10 +143,13 @@ void PatchSet::serialize(QDomElement el)
         PatchBlob b;
         for (QDomElement d = el.firstChildElement("data"); !d.isNull(); d = d.nextSiblingElement("data"))
         {
-            if (d.attribute("name") == "Original")
-                b.original = QByteArray::fromHex(d.attribute("value").toUtf8());
-            else if (d.attribute("name") == "Patched")
-                b.patched = QByteArray::fromHex(d.attribute("value").toUtf8());
+            // "Original"/"Patched", plus the other names ECUFlash patch definitions use
+            const QString n = d.attribute("name").trimmed().toLower();
+            const QByteArray v = QByteArray::fromHex(d.attribute("value").toUtf8());
+            if (n == "original" || n == "stock" || n == "unpatched" || n == "disabled" || n == "off")
+                b.original = v;
+            else if (n == "patched" || n == "enabled" || n == "on" || n == "modified")
+                b.patched = v;
         }
         blobs.insert(el.attribute("name"), b);
     }

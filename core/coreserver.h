@@ -18,6 +18,22 @@
 #include "src/commDevicesController.h"
 #include "src/filterHelper.h"
 #include "patchset.h"
+#include "evoscanlog.h"
+
+#include <atomic>
+#include <QPair>
+
+// One pass of EvoScan channel reads, run on the ECU thread.
+struct EvoPlan
+{
+    quint32 table = 0;                    // ROM MUT table (array of 4-byte addresses)
+    QVector<quint32> ptrs;                // its 256 entries, read at connect
+    QVector<int> ids;                     // MUT IDs to read
+    QVector<QPair<int, int>> runs;        // indirect reads: first MUT ID, count
+    QVector<QPair<quint32, int>> spans;   // direct reads (fallback): address, bytes
+    bool direct = false;
+    bool checked = false;
+};
 
 class StdinReader : public QThread
 {
@@ -70,7 +86,33 @@ private:
     void startLogging(const QString &dir);
     void stopLogging();
     void writeLogRow(const QVector<float> &v);
+    void writeCsvRow(const QVector<double> &vals);
+    void logProgress(qint64 now);
     void sendLogger();
+    QStringList logColumns;
+
+    // EvoScan channels: MUT-II IDs from EvoScan's XML files, read from ECU memory over DMA
+    // through the ROM's MUT table, scaled with EvoScan's own formulas.
+    EvoScanSet evo;
+    QStringList evoSelected;
+    QVector<int> evoOrder;                // channels to compute, dependencies first
+    QVector<int> evoLogCols;              // channels in the CSV
+    quint32 mutTable = 0;
+    QVector<quint32> mutPtrs;
+    bool evoMonitor = false;              // Logger tab is open: keep values coming for the charts
+    bool evoLogging = false;              // the current log uses EvoScan channels
+    bool evoDirect = false;               // indirect reads failed once: use direct reads
+    std::atomic<int> evoGen{ 0 };
+    qint64 lastEvoMs = 0;
+    qint64 lastValuesMsg = 0;
+    double evoHz = 0;
+    void loadEvo(const QStringList &files);
+    void sendLogChannels();
+    quint32 mutTableFor(const QString &id);
+    void prepareMutTable();
+    void updateEvoLoop();
+    void evoStep(int gen, EvoPlan p);     // ECU thread
+    void onEvoSample(const QByteArray &raw, qint64 t);
 
     // Patcher: bloblist patches applied to a ROM file
     PatchSet patcher;
