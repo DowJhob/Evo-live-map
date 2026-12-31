@@ -1,5 +1,6 @@
 #include "serial-comm.h"
 #include <QCoreApplication>
+#include <QRegularExpression>
 
 serial_comm::serial_comm(QObject *parent, QString portName) :  comm_device_interface(parent)
 {
@@ -38,6 +39,17 @@ bool serial_comm::open()
     p_in_buff = in_buf;
     p_out_buff = out_buf;
 
+    // The startup device list passes the Windows friendly name ("OpenPort 1.3 ... (COM3)");
+    // QSerialPort needs only "COM3".
+    {
+        QRegularExpressionMatchIterator it = QRegularExpression("COM\\d+").globalMatch(_s_port.portName());
+        QString com;
+        while (it.hasNext())
+            com = it.next().captured(0);
+        if (!com.isEmpty() && com != _s_port.portName())
+            _s_port.setPortName(com);
+    }
+
     _s_port.setBaudRate(baudRate, QSerialPort::AllDirections);
     _s_port.setDataBits(QSerialPort::Data8);
     _s_port.setParity(QSerialPort::NoParity);
@@ -53,6 +65,7 @@ bool serial_comm::open()
     }
     //emit Log(" FT_Open failed status " + QString::number(s));
     //qDebug() << " FT_Open failed" << s << QString::fromLatin1( _ftdi->getLastError());
+    qDebug() << "serial_comm open failed:" << _s_port.portName() << _s_port.errorString();
     return false;
 }
 
