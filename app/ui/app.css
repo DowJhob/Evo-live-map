@@ -114,7 +114,9 @@ table.mt { border-collapse: separate; border-spacing: 2px; font-family: var(--mo
 .stepc input { width: 52px; height: 24px; min-height: 0; padding: 0 4px; font: 11px var(--mono); text-align: right; }
 .stepc select { height: 24px; min-height: 0; padding: 0 2px; font-size: 11px; }
 .mt th.lvh { color: var(--teal); font-weight: 700; }
-.mt td input { width: 100%; min-width: 40px; height: 20px; min-height: 0; padding: 0 2px; font: inherit; text-align: center; border-radius: 3px; border: 1px solid var(--amber); background: var(--bg); color: var(--text); }
+.mt td.editing { position: relative; }
+.mt td.editing .ghost { visibility: hidden; }
+.mt td input { position: absolute; inset: 1px; width: auto; height: auto; min-width: 0; min-height: 0; box-sizing: border-box; padding: 0 2px; font: inherit; text-align: center; border-radius: 3px; border: 1px solid var(--amber); background: var(--bg); color: var(--text); }
 .strip { display: flex; flex-wrap: wrap; gap: 6px 20px; align-items: center; padding: 8px 16px; background: var(--panel); border-top: 1px solid var(--line); font-family: var(--mono); font-size: 12px; min-height: 40px; }
 .strip i { font-style: normal; color: var(--dim); margin-right: 4px; }
 .strip .note { font-family: inherit; color: var(--dim); margin-left: auto; font-family: "Segoe UI", system-ui, sans-serif; }
@@ -126,7 +128,7 @@ body.pop .pane { border: none; border-radius: 0; }
 body.pop #bar, body.pop #tabs, body.pop #stripWrap { display: none; }
 
 /* logger */
-.side.wide { flex-basis: 300px; }
+.side.wide { flex-basis: 340px; }
 .side .card { gap: 10px; }
 .big.wide { align-self: stretch; }
 .rec { margin-left: auto; color: #FC8181; font-size: 12px; font-weight: 700; }
@@ -167,9 +169,9 @@ body.pop #bar, body.pop #tabs, body.pop #stripWrap { display: none; }
 .chans { display: flex; flex-direction: column; gap: 2px; max-height: 46vh; overflow: auto; margin: 0 -4px; padding: 0 4px; }
 .chan { display: flex; align-items: center; gap: 6px; padding: 4px 6px; border-radius: 6px; background: var(--panel2, #1C222B); min-height: 30px; }
 .chan label { display: flex; align-items: center; gap: 8px; flex: 1; min-width: 0; cursor: pointer; }
-.chan .nm { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.chan .mid { font: 11px Consolas, monospace; color: #7A8494; }
-.chan .po { font: 12px Consolas, monospace; color: #4FD1C5; min-width: 52px; text-align: right; }
+.chan .nm { line-height: 1.25; overflow-wrap: anywhere; }      /* long EvoScan names wrap instead of being cut */
+.chan .mid { display: none; }                                   /* the MUT ID / address is in the row's tooltip */
+.chan .po { font: 12px Consolas, monospace; color: #4FD1C5; min-width: 46px; text-align: right; }
 .chan .un { font-size: 11px; color: #7A8494; min-width: 34px; }
 .ib.cb { width: 26px; height: 26px; }
 .ib.cb.on { color: #F5A524; border-color: #B7791F; background: #3A2A10; }

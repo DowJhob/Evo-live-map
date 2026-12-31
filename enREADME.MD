@@ -1,6 +1,6 @@
 # EVO livemap
 
-[Discord channel](https://discord.gg/MSFSn5ywRv)
+https://discord.gg/MSFSn5ywRv
 
 [ru README](README.MD)
 

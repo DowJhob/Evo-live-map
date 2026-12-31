@@ -400,7 +400,8 @@ function popOut(i) {
 function aboutHtml() {
   return '<div class="placeholder"><div class="card"><div class="card-h">' + LOGO + 'Evo Live Map <span class="ver">' + esc(S.version) + '</span></div>' +
     '<div>A new front end for <b>livemap</b> by eulle@ya.ru (DowJhob). Underneath it is the same livemap engine with OpenPort, J2534 and DMA support, running as <code>livemap-core</code>.</div>' +
-    '<div>DMA logging for Mitsubishi by John Banks (jcsbanks) on evolutionM.net.</div>' +
+    '<div>DMA logging for Mitsubishi by John Banks (jcsbanks) on evolutionM.net. Stock-DMA protocol by Orion4096 (nanner55). Tephra v7 and TephraX ROM mods by Tephra.</div>' +
+    '<div>Version 2.0 fork: <code>github.com/0-0-1-0-1-0-1-0/Evo-live-map</code>. Original project: <code>github.com/DowJhob/Evo-live-map</code>.</div>' +
     '<div class="hint">Definition files are read from the <code>core\\xml</code> folder next to this app. Name them after the ROM ID, for example <code>8859F715-elm.xml</code>.</div></div></div>';
 }
 function placeholderHtml(tab) {
@@ -511,7 +512,9 @@ function startEdit(seed) {
   const m = S.maps[S.sel.map], k = S.sel.row * m.cols + S.sel.col;
   S.editing = true;
   const n = S.selKeys.size;
-  td.innerHTML = '<input type="text" inputmode="decimal" aria-label="' + (n > 1 ? 'New value for ' + n + ' cells (+x adds, *x multiplies, /x divides)' : 'New value') + '" value="' + esc(seed !== undefined ? seed : fmt(cellValue(S.sel.map, k), m.format)) + '">';
+  // The box floats over the cell; the cell keeps its (hidden) text so the column doesn't change width while typing.
+  td.classList.add('editing');
+  td.innerHTML = '<span class="ghost">' + esc(td.textContent) + '</span><input type="text" size="1" inputmode="decimal" aria-label="' + (n > 1 ? 'New value for ' + n + ' cells (+x adds, *x multiplies, /x divides)' : 'New value') + '" value="' + esc(seed !== undefined ? seed : fmt(cellValue(S.sel.map, k), m.format)) + '">';
   const inp = td.querySelector('input');
   inp.focus();
   if (seed === undefined) inp.select(); else inp.setSelectionRange(inp.value.length, inp.value.length);
@@ -578,6 +581,7 @@ function refreshCell(map, row, col) {
   const m = S.maps[map], tb = document.getElementById('mt-' + map); if (!m || !tb) return;
   const td = tb.querySelector('td[data-r="' + row + '"][data-c="' + col + '"]'); if (!td) return;
   const k = row * m.cols + col, pending = !!(S.pend[map] && S.pend[map].has(k)), v = cellValue(map, k);
+  td.classList.remove('editing');
   td.textContent = fmt(v, m.format);
   td.style.background = cellBg(m, v);
   td.classList.toggle('ed', !!(S.edited[map] && S.edited[map].has(k)));
