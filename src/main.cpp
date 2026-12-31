@@ -54,7 +54,7 @@ int main(int argc, char *argv[])
     // _ecuManager->fillECU_Models(ECU->getAvailModels());
 
     mainWindow.setECUmanager(_ecuManager);
-    ECU->test();
+    // ECU->test();   // debug hook: loads 90550001 with dummy table data at startup; masks the real ECU connection
     //========================================================================================
     gaugeWidget wbWgt{"           = Wideband2 =           ", 4, &mainWindow};
     WB *wb = new WB;
