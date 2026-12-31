@@ -1,0 +1,556 @@
+'use strict';
+/* Evo Live Map web UI.
+   Talks to livemap-core (the C++ engine) through the Tauri shell:
+   invoke('core_send') sends a command; 'core' events carry the core's JSON lines. */
+
+const TAURI = window.__TAURI__;
+const invoke = TAURI.core.invoke;
+const listen = TAURI.event.listen;
+const emitEv = TAURI.event.emit;
+const POPOUT = typeof window.__MAP_INDEX__ === 'number';
+
+const $ = (s, r = document) => r.querySelector(s);
+const $$ = (s, r = document) => Array.from(r.querySelectorAll(s));
+const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const store = {
+  get(k, d) { try { const v = localStorage.getItem('elm.' + k); return v === null ? d : JSON.parse(v); } catch (e) { return d; } },
+  set(k, v) { try { localStorage.setItem('elm.' + k, JSON.stringify(v)); } catch (e) { /* storage unavailable */ } }
+};
+
+const WB_PRESETS = {
+  aem1: { label: 'AEM 30-2300 gen 1 (0–5 V = 10–20 AFR)', a0: 10, a5: 20 },
+  aemx: { label: 'AEM X-Series 30-0300 (0–5 V = 8.5–18 AFR)', a0: 8.5, a5: 18 },
+  inno: { label: 'Innovate LC-1 / LC-2 default (0–5 V = 7.35–22.39 AFR)', a0: 7.35, a5: 22.39 },
+  custom: { label: 'Custom (PLX or a reprogrammed controller)' }
+};
+const LAYOUTS = [['auto', 'Auto', 'Fit all ticked maps'], ['1', '1', 'Single map'], ['2h', '1|1', 'Two side by side'], ['2v', '1/1', 'Two stacked'], ['4', '2×2', 'Four-way split']];
+const TABS = [['connect', 'Connect & Setup'], ['live', 'Live Map'], ['logger', 'Logger'], ['patcher', 'Patcher'], ['about', 'About']];
+
+const S = {
+  tab: store.get('tab', 'connect'),
+  coreAlive: false, version: '',
+  devices: [], deviceId: store.get('deviceId', ''), deviceIndex: -1,
+  models: [], modelId: store.get('modelId', 0),
+  protos: [], protoId: store.get('protoId', null),
+  connected: false, connecting: false, failed: false, romId: '',
+  maps: [], mut: {}, live: [],
+  open: store.get('openMaps', []),
+  popped: new Set(),
+  layout: store.get('layout', 'auto'),
+  edited: {},
+  sel: null,
+  editing: false,
+  logs: [], showTech: store.get('showTech', false),
+  wb: Object.assign({ source: 'ecu', preset: 'aem1', a0: 10, a5: 20 }, store.get('wb', {})),
+  resetArmed: false,
+};
+
+const LOGO = '<svg width="28" height="28" viewBox="0 0 64 64" aria-hidden="true"><rect x="4" y="4" width="56" height="56" rx="14" fill="#1C222B" stroke="#F5A524" stroke-width="3"/><g fill="#F5A524" opacity="0.35"><rect x="14" y="36" width="8" height="8" rx="1.5"/><rect x="24" y="36" width="8" height="8" rx="1.5"/><rect x="34" y="26" width="8" height="8" rx="1.5"/><rect x="24" y="26" width="8" height="8" rx="1.5"/></g><path d="M12 46 L24 38 L34 30 L52 16" fill="none" stroke="#F5A524" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"/><circle cx="34" cy="30" r="5" fill="#4FD1C5"/></svg>';
+const I_POP = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M14 4h6v6M20 4l-9 9M18 14v6H4V6h6"/></svg>';
+const I_X = '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg>';
+
+// ------------------------------------------------------------------ helpers
+
+function send(obj) {
+  invoke('core_send', { line: JSON.stringify(obj) }).catch(err => addLog('warn', 'Could not reach livemap-core: ' + err));
+}
+function decimals(f) { const m = /%[-+ #0]*\d*\.(\d+)[fg]/.exec(f || ''); return m ? +m[1] : 0; }
+function fmt(v, f) { return Number(v).toFixed(decimals(f)); }
+function fmtLive(v) { const a = Math.abs(v); return Number(v).toFixed(a >= 100 ? 0 : a >= 10 ? 1 : 2); }
+function nearest(arr, v) { let b = 0, bd = Infinity; for (let i = 0; i < arr.length; i++) { const d = Math.abs(arr[i] - v); if (d < bd) { bd = d; b = i; } } return b; }
+function prep(m) { let lo = Infinity, hi = -Infinity; for (const v of m.cells) { if (v < lo) lo = v; if (v > hi) hi = v; } m._lo = lo; m._hi = hi; m._lr = -1; m._lc = -1; }
+function cellBg(m, v) { const t = m._hi > m._lo ? Math.max(0, Math.min(1, (v - m._lo) / (m._hi - m._lo))) : 0.5; return 'hsl(' + Math.round(210 - t * 195) + ',55%,30%)'; }
+function editedSet(i) { return S.edited[i] || (S.edited[i] = new Set()); }
+function opt(v, label, sel) { return '<option value="' + esc(v) + '"' + (sel ? ' selected' : '') + '>' + esc(label) + '</option>'; }
+function shortName(n) { n = String(n || ''); return n.length > 9 ? n.slice(0, 9) : n; }
+
+// ------------------------------------------------------------------ log
+
+function logLine(e) {
+  const cls = e.level === 'debug' ? 'debug' : e.level === 'warn' ? 'warn' : (/^(Connected|ECU answered|ECU identified)/.test(e.text) ? 'good' : '');
+  return '<div class="' + cls + '"><span class="t">' + e.t + '</span>' + (e.level === 'warn' && !/^WARNING/.test(e.text) ? 'WARNING: ' : '') + esc(e.text) + '</div>';
+}
+function addLog(level, text) {
+  const e = { t: new Date().toTimeString().slice(0, 8), level, text: String(text) };
+  S.logs.push(e);
+  if (S.logs.length > 3000) S.logs.splice(0, S.logs.length - 3000);
+  const el = $('#log');
+  if (el && (level !== 'debug' || S.showTech)) {
+    const atBottom = el.scrollHeight - el.scrollTop - el.clientHeight < 40;
+    el.insertAdjacentHTML('beforeend', logLine(e));
+    if (atBottom) el.scrollTop = el.scrollHeight;
+  }
+}
+function renderLog() {
+  const el = $('#log'); if (!el) return;
+  el.innerHTML = S.logs.filter(e => e.level !== 'debug' || S.showTech).slice(-800).map(logLine).join('');
+  el.scrollTop = el.scrollHeight;
+}
+
+// ------------------------------------------------------------------ app bar & tabs
+
+function currentDevice() { return S.devices[S.deviceIndex]; }
+function statusInfo() {
+  if (!S.coreAlive) return ['', 'Starting the engine…'];
+  if (S.connecting) return ['busy', 'Connecting…'];
+  if (S.connected) return ['on', 'Connected · ' + (currentDevice() ? currentDevice().label : 'adapter') + ' · ROM ' + (S.romId || '?')];
+  if (S.failed) return ['err', 'Connection failed · see the log'];
+  if (!S.devices.length) return ['', 'No adapter found · plug in the cable'];
+  return ['', 'Not connected · adapter ready'];
+}
+function canConnect() { return S.connected || (S.coreAlive && !S.connecting && S.deviceIndex >= 0 && S.protoId !== null); }
+function connectLabel() { return S.connected ? 'Disconnect ECU' : (S.connecting ? 'Connecting…' : 'Connect ECU'); }
+function wbIndex() {
+  if (S.wb.source !== 'ecu') return -1;
+  for (const [n, name] of Object.entries(S.mut)) if (/o2\s*sensor\s*2|wide\s*band|wbo2/i.test(name)) return +n;
+  return -1;
+}
+function wbRange() { const p = WB_PRESETS[S.wb.preset]; return p && p.a0 !== undefined ? [p.a0, p.a5] : [+S.wb.a0, +S.wb.a5]; }
+
+function renderBar() {
+  const [dot, text] = statusInfo();
+  $('#bar').innerHTML =
+    '<div class="appbar">' +
+      '<div class="brand">' + LOGO + '<b>Evo Live Map</b><span class="ver">' + esc(S.version) + '</span></div>' +
+      '<button class="btn ' + (S.connected ? 'stop' : 'go') + '" id="bConnect"' + (canConnect() ? '' : ' disabled') + '>' + connectLabel() + '</button>' +
+      '<div class="pill"><span class="dot ' + dot + '"></span><span title="' + esc(text) + '">' + esc(text) + '</span></div>' +
+      '<button class="btn' + (S.resetArmed ? ' warn' : '') + '" id="bReset"' + (S.connected ? '' : ' disabled') + ' title="Puts the live maps back to the values in the ROM">' + (S.resetArmed ? 'Click again to reset' : 'Reset RAM to ROM') + '</button>' +
+      '<span class="spacer"></span>' +
+      '<div class="afr"' + (wbIndex() >= 0 ? '' : ' hidden') + '><span>AFR · ECU wideband</span><b id="afrVal">--</b></div>' +
+    '</div>';
+  $('#bConnect').onclick = toggleConnect;
+  $('#bReset').onclick = resetRam;
+  updateLive(false);
+}
+function renderTabs() {
+  $('#tabs').innerHTML = '<div class="tabs" role="tablist">' + TABS.map(([id, label]) =>
+    '<button role="tab" aria-selected="' + (S.tab === id) + '" data-tab="' + id + '" class="' + (S.tab === id ? 'on' : '') + '">' + esc(label) + '</button>').join('') + '</div>';
+  $$('#tabs button').forEach(b => b.onclick = () => { S.tab = b.dataset.tab; store.set('tab', S.tab); renderTabs(); renderPage(); });
+}
+function toggleConnect() {
+  if (S.connected) { send({ cmd: 'disconnect' }); addLog('info', 'Disconnecting…'); return; }
+  S.connecting = true; S.failed = false;
+  renderBar(); if (S.tab === 'connect') renderPage();
+  send({ cmd: 'connect' });
+}
+function resetRam() {
+  if (!S.resetArmed) {
+    S.resetArmed = true; renderBar();
+    setTimeout(() => { if (S.resetArmed) { S.resetArmed = false; renderBar(); } }, 3000);
+    return;
+  }
+  S.resetArmed = false; renderBar();
+  send({ cmd: 'resetRam' });
+}
+
+// ------------------------------------------------------------------ pages
+
+function renderPage() {
+  S.editing = false;
+  const p = $('#page');
+  if (S.tab === 'connect') { p.innerHTML = connectHtml(); bindConnect(); renderLog(); }
+  else if (S.tab === 'live') { p.innerHTML = liveHtml(); bindLive(); }
+  else if (S.tab === 'about') p.innerHTML = aboutHtml();
+  else p.innerHTML = placeholderHtml(S.tab);
+  $('#stripWrap').innerHTML = S.tab === 'live' ? '<div class="strip" id="strip"></div>' : '';
+  if (S.sel) { const td = cellTd(S.sel); if (td) td.classList.add('sel'); }
+  updateLive(true);
+}
+
+function connectHtml() {
+  const lock = S.connected || S.connecting ? ' disabled' : '';
+  const dev = S.devices.length ? S.devices.map((d, i) => opt(i, d.label, i === S.deviceIndex)).join('') : opt(-1, 'No adapter found', true);
+  const models = S.models.map(m => opt(m.id, m.name, m.id === S.modelId)).join('');
+  const protos = S.protos.length ? S.protos.map(p => opt(p.id, p.name, p.id === S.protoId)).join('') : opt('', 'Waiting for the ECU type…', true);
+  const presets = Object.entries(WB_PRESETS).map(([k, p]) => opt(k, p.label, k === S.wb.preset)).join('');
+  const custom = S.wb.source === 'ecu' && S.wb.preset === 'custom';
+  return '<div class="setup"><div class="setup-inner">' +
+    '<div class="col-main">' +
+      '<h1>Connect to the ECU</h1>' +
+      '<p class="lead">Three steps. Your choices are remembered, so next time you only press Connect ECU.</p>' +
+      '<div class="card"><div class="card-h"><span class="num">1</span>Adapter' + (S.devices.length ? '<span class="ok">Found</span>' : '<span class="bad">Not found</span>') + '</div>' +
+        '<label class="f">Cable<select id="selDev"' + lock + '>' + dev + '</select></label>' +
+        (S.devices.length ? '' : '<div class="hint">Plug in the OpenPort. The list updates by itself.</div>') + '</div>' +
+      '<div class="card"><div class="card-h"><span class="num">2</span>ECU</div><div class="grid">' +
+        '<label class="f">ECU type<select id="selModel"' + lock + '>' + models + '</select></label>' +
+        '<label class="f">RAM patch in the ROM<select id="selProto"' + lock + '>' + protos + '</select></label>' +
+      '</div></div>' +
+      '<div class="card"><div class="card-h"><span class="num">3</span>Wideband <small>(optional)</small></div><div class="grid">' +
+        '<label class="f">Source<select id="selWbSrc">' + opt('ecu', 'From the ECU (rear O2 input)', S.wb.source === 'ecu') + opt('none', 'None', S.wb.source === 'none') + '</select></label>' +
+        '<label class="f">Controller<select id="selWbPreset"' + (S.wb.source === 'ecu' ? '' : ' disabled') + '>' + presets + '</select></label>' +
+        '</div><div class="grid"' + (custom ? '' : ' hidden') + '>' +
+        '<label class="f">AFR at 0 V<input type="number" step="0.01" id="wbA0" value="' + esc(S.wb.a0) + '"></label>' +
+        '<label class="f">AFR at 5 V<input type="number" step="0.01" id="wbA5" value="' + esc(S.wb.a5) + '"></label>' +
+        '</div><div class="hint">Reads the wideband wired to the ECU\'s rear O2 input (the O2Sensor2 live value). It starts and stops with the ECU connection.</div></div>' +
+      '<button class="btn ' + (S.connected ? 'stop' : 'go') + ' big" id="bConnect2"' + (canConnect() ? '' : ' disabled') + '>' + connectLabel() + '</button>' +
+    '</div>' +
+    '<div class="col-side">' +
+      '<div class="logh">Connection log<label><input type="checkbox" id="chkTech"' + (S.showTech ? ' checked' : '') + '>Technical details</label></div>' +
+      '<div class="log" id="log" role="log" aria-live="polite"></div>' +
+    '</div></div></div>';
+}
+function bindConnect() {
+  const on = (id, ev, f) => { const e = document.getElementById(id); if (e) e.addEventListener(ev, f); };
+  on('selDev', 'change', e => selectDevice(+e.target.value));
+  on('selModel', 'change', e => { S.modelId = +e.target.value; store.set('modelId', S.modelId); S.protos = []; send({ cmd: 'setModel', id: S.modelId }); });
+  on('selProto', 'change', e => { S.protoId = +e.target.value; store.set('protoId', S.protoId); send({ cmd: 'setProto', id: S.protoId }); });
+  on('selWbSrc', 'change', e => { S.wb.source = e.target.value; saveWb(true); });
+  on('selWbPreset', 'change', e => { S.wb.preset = e.target.value; saveWb(true); });
+  on('wbA0', 'change', e => { S.wb.a0 = +e.target.value; saveWb(false); });
+  on('wbA5', 'change', e => { S.wb.a5 = +e.target.value; saveWb(false); });
+  on('chkTech', 'change', e => { S.showTech = e.target.checked; store.set('showTech', S.showTech); renderLog(); });
+  on('bConnect2', 'click', toggleConnect);
+}
+function saveWb(rerender) { store.set('wb', S.wb); renderBar(); if (rerender) renderPage(); }
+function selectDevice(i) {
+  if (i < 0 || i >= S.devices.length) return;
+  S.deviceIndex = i; S.deviceId = S.devices[i].id; store.set('deviceId', S.deviceId);
+  send({ cmd: 'selectDevice', index: i });
+  renderBar();
+}
+
+function visibleMaps() {
+  const idx = S.open.map(n => S.maps.findIndex(m => m.name === n)).filter(i => i >= 0 && !S.popped.has(i));
+  const lim = { '1': 1, '2h': 2, '2v': 2, '4': 4 }[S.layout];
+  return lim ? idx.slice(0, lim) : idx;
+}
+function gridCols(n) {
+  if (S.layout === '1' || S.layout === '2v') return 1;
+  if (S.layout === '2h' || S.layout === '4') return Math.min(2, n);
+  return Math.max(1, Math.ceil(Math.sqrt(n)));
+}
+function liveHtml() {
+  const cats = {};
+  S.maps.forEach((m, i) => { const c = m.category || 'Other'; (cats[c] = cats[c] || []).push(i); });
+  const list = S.maps.length
+    ? Object.entries(cats).map(([c, ids]) => '<div class="cat">' + esc(c) + '</div>' + ids.map(i => {
+        const m = S.maps[i];
+        return '<label class="mapitem" title="' + esc(m.name) + ' · RAM ' + esc(m.addr) + '"><input type="checkbox" data-open="' + i + '"' + (S.open.includes(m.name) ? ' checked' : '') + '><span class="nm">' + esc(m.name) + '</span>' + (S.popped.has(i) ? '<span class="po">own window</span>' : '') + '</label>';
+      }).join('')).join('')
+    : '<div class="hint">' + (S.connected ? 'This ROM\'s definition file has no live maps.' : 'Connect to the ECU to load the maps.') + '</div>';
+  const vis = visibleMaps();
+  let work;
+  if (!S.connected || !S.maps.length) work = '<div class="empty">' + (S.connected ? 'This ROM\'s definition file has no live (RAM) maps.' : 'Not connected.<br>Connect on the Connect &amp; Setup tab, or press Connect ECU at the top.') + '</div>';
+  else if (!vis.length) work = '<div class="empty">Tick a map in the list to show it here.</div>';
+  else work = '<div class="panes" style="grid-template-columns: repeat(' + gridCols(vis.length) + ', minmax(0, 1fr))">' + vis.map(paneHtml).join('') + '</div>';
+  return '<div class="side">' +
+      '<div><div class="sect">Layout</div><div class="layouts">' + LAYOUTS.map(([id, s, l]) => '<button data-layout="' + id + '" class="' + (S.layout === id ? 'on' : '') + '" title="' + l + '" aria-label="' + l + '">' + s + '</button>').join('') + '</div></div>' +
+      '<div><div class="sect">Live maps in RAM</div>' + list + '</div>' +
+      '<div class="help"><b>How to edit live</b>' +
+        '<div>1. Tick maps to show them. The pop-out button opens one in its own window.</div>' +
+        '<div>2. The <span class="k-teal">teal</span> cell is where the engine is now.</div>' +
+        '<div>3. Click a cell, type a value, press Enter. It goes to the ECU\'s RAM at once. PgUp / PgDn step the value.</div>' +
+        '<div>4. An <span class="k-amber">amber</span> bar marks cells you changed. RAM is lost at key-off: copy final values into your ROM in ECUFlash.</div>' +
+      '</div></div>' +
+    '<div class="work">' + work + '</div>';
+}
+function paneHtml(i) {
+  const m = S.maps[i];
+  const tools = POPOUT ? '' :
+    '<button class="ib" data-pop="' + i + '" title="Pop out to its own window" aria-label="Pop out to its own window">' + I_POP + '</button>' +
+    '<button class="ib" data-close="' + i + '" title="Close" aria-label="Close map">' + I_X + '</button>';
+  return '<div class="pane" data-map="' + i + '"><div class="pane-h"><span class="ttl" title="' + esc(m.name) + '">' + esc(m.name) + '</span><span class="cat2">' + esc(m.category) + '</span><span class="live" id="lv-' + i + '"></span>' + tools + '</div>' +
+    '<div class="scroll"><table class="mt" id="mt-' + i + '">' + tableHtml(m, i) + '</table></div></div>';
+}
+function tableHtml(m, i) {
+  const ed = S.edited[i] || new Set();
+  let h = '<tr><th class="corner" title="' + esc(m.yName) + ' / ' + esc(m.xName) + '">' + esc(shortName(m.yName)) + '</th>' + m.x.map((v, c) => '<th data-xc="' + c + '">' + fmt(v, m.xFormat) + '</th>').join('') + '</tr>';
+  for (let r = 0; r < m.rows; r++) {
+    h += '<tr><th class="rh" data-yr="' + r + '">' + (m.rows > 1 ? fmt(m.y[r], m.yFormat) : '') + '</th>';
+    for (let c = 0; c < m.cols; c++) {
+      const k = r * m.cols + c, v = m.cells[k];
+      h += '<td data-r="' + r + '" data-c="' + c + '"' + (ed.has(k) ? ' class="ed"' : '') + ' style="background:' + cellBg(m, v) + '">' + fmt(v, m.format) + '</td>';
+    }
+    h += '</tr>';
+  }
+  return h;
+}
+function bindLive() {
+  $$('#page [data-layout]').forEach(b => b.onclick = () => { S.layout = b.dataset.layout; store.set('layout', S.layout); renderPage(); });
+  $$('#page [data-open]').forEach(cb => cb.onchange = () => {
+    const m = S.maps[+cb.dataset.open];
+    if (cb.checked) { if (!S.open.includes(m.name)) S.open.push(m.name); } else S.open = S.open.filter(n => n !== m.name);
+    store.set('openMaps', S.open); renderPage();
+  });
+  $$('#page [data-pop]').forEach(b => b.onclick = () => popOut(+b.dataset.pop));
+  $$('#page [data-close]').forEach(b => b.onclick = () => {
+    const m = S.maps[+b.dataset.close];
+    S.open = S.open.filter(n => n !== m.name); store.set('openMaps', S.open); renderPage();
+  });
+  bindTables();
+}
+function bindTables() {
+  $$('table.mt').forEach(tb => {
+    tb.addEventListener('mousedown', e => {
+      const td = e.target.closest('td');
+      if (!td || td.querySelector('input')) return;
+      select(+tb.id.slice(3), +td.dataset.r, +td.dataset.c);
+    });
+    tb.addEventListener('dblclick', e => { if (e.target.closest('td')) startEdit(); });
+  });
+}
+function popOut(i) {
+  S.popped.add(i);
+  invoke('open_map_window', { index: i, title: S.maps[i].name + ' · Evo Live Map' }).catch(err => {
+    S.popped.delete(i); addLog('warn', 'Could not open the window: ' + err); renderPage();
+  });
+  renderPage();
+}
+function aboutHtml() {
+  return '<div class="placeholder"><div class="card"><div class="card-h">' + LOGO + 'Evo Live Map <span class="ver">' + esc(S.version) + '</span></div>' +
+    '<div>A new front end for <b>livemap</b> by eulle@ya.ru (DowJhob). Underneath it is the same livemap engine with OpenPort, J2534 and DMA support, running as <code>livemap-core</code>.</div>' +
+    '<div>DMA logging for Mitsubishi by John Banks (jcsbanks) on evolutionM.net.</div>' +
+    '<div class="hint">Definition files are read from the <code>core\\xml</code> folder next to this app. Name them after the ROM ID, for example <code>8859F715-elm.xml</code>.</div></div></div>';
+}
+function placeholderHtml(tab) {
+  const n = tab === 'logger' ? 'Logger' : 'Patcher';
+  return '<div class="placeholder"><div class="card"><div class="card-h">' + n + '</div><div>' + n + ' is not in the new interface yet. It is still in the classic livemap.exe.</div><div class="hint">It comes after the Live Map.</div></div></div>';
+}
+
+// ------------------------------------------------------------------ cells: select, edit, write
+
+function cellTd(sel) {
+  const tb = document.getElementById('mt-' + sel.map);
+  return tb && tb.querySelector('td[data-r="' + sel.row + '"][data-c="' + sel.col + '"]');
+}
+function select(map, row, col) {
+  if (S.editing) commitEdit();
+  if (S.sel) { const o = cellTd(S.sel); if (o) o.classList.remove('sel'); }
+  S.sel = { map, row, col };
+  const td = cellTd(S.sel);
+  if (td) { td.classList.add('sel'); td.scrollIntoView({ block: 'nearest', inline: 'nearest' }); }
+}
+function startEdit(seed) {
+  if (!S.sel || !S.connected || S.editing) return;
+  const td = cellTd(S.sel); if (!td) return;
+  const m = S.maps[S.sel.map], k = S.sel.row * m.cols + S.sel.col;
+  S.editing = true;
+  td.innerHTML = '<input type="text" inputmode="decimal" aria-label="New value" value="' + esc(seed !== undefined ? seed : fmt(m.cells[k], m.format)) + '">';
+  const inp = td.querySelector('input');
+  inp.focus();
+  if (seed === undefined) inp.select(); else inp.setSelectionRange(inp.value.length, inp.value.length);
+  inp.addEventListener('keydown', e => {
+    e.stopPropagation();
+    if (e.key === 'Enter') { e.preventDefault(); commitEdit(); }
+    else if (e.key === 'Escape') { e.preventDefault(); cancelEdit(); }
+    else if (e.key === 'Tab') { e.preventDefault(); commitEdit(); moveSel(0, e.shiftKey ? -1 : 1); }
+  });
+  inp.addEventListener('blur', () => { if (S.editing) commitEdit(); });
+}
+function cancelEdit() { if (!S.editing) return; S.editing = false; refreshCell(S.sel.map, S.sel.row, S.sel.col); }
+function commitEdit() {
+  if (!S.editing) return;
+  S.editing = false;
+  const td = cellTd(S.sel), inp = td && td.querySelector('input');
+  const raw = inp ? inp.value.trim().replace(',', '.') : '';
+  const { map, row, col } = S.sel;
+  refreshCell(map, row, col);
+  if (raw === '') return;
+  const v = parseFloat(raw);
+  if (!isFinite(v)) { addLog('warn', '"' + raw + '" is not a number.'); return; }
+  const m = S.maps[map];
+  if (v === m.cells[row * m.cols + col]) return;
+  writeCell(map, row, col, v);
+}
+function writeCell(map, row, col, v) {
+  const m = S.maps[map];
+  if (m.max > m.min && (v < m.min || v > m.max)) { addLog('warn', v + ' is outside the range for ' + m.name + ' (' + m.min + ' to ' + m.max + '). Not written.'); return; }
+  send({ cmd: 'writeCell', map, row, col, value: v });
+}
+function refreshCell(map, row, col) {
+  const m = S.maps[map], tb = document.getElementById('mt-' + map); if (!m || !tb) return;
+  const td = tb.querySelector('td[data-r="' + row + '"][data-c="' + col + '"]'); if (!td) return;
+  const k = row * m.cols + col;
+  td.textContent = fmt(m.cells[k], m.format);
+  td.style.background = cellBg(m, m.cells[k]);
+  td.classList.toggle('ed', !!(S.edited[map] && S.edited[map].has(k)));
+  td.classList.toggle('lv', m._lr === row && m._lc === col);
+  td.classList.toggle('sel', !!S.sel && S.sel.map === map && S.sel.row === row && S.sel.col === col);
+}
+function moveSel(dr, dc) {
+  if (!S.sel) return;
+  const m = S.maps[S.sel.map];
+  select(S.sel.map, Math.max(0, Math.min(m.rows - 1, S.sel.row + dr)), Math.max(0, Math.min(m.cols - 1, S.sel.col + dc)));
+}
+function step(dir) {
+  if (!S.sel || !S.connected) return;
+  const m = S.maps[S.sel.map], k = S.sel.row * m.cols + S.sel.col;
+  const inc = m.inc > 0 ? m.inc : Math.pow(10, -decimals(m.format));
+  writeCell(S.sel.map, S.sel.row, S.sel.col, +(m.cells[k] + dir * inc).toFixed(6));
+}
+document.addEventListener('keydown', e => {
+  if (S.editing || !S.sel || (S.tab !== 'live' && !POPOUT)) return;
+  if (e.target && /^(INPUT|SELECT|TEXTAREA)$/.test(e.target.tagName)) return;
+  const k = e.key;
+  if (k === 'ArrowUp') moveSel(-1, 0);
+  else if (k === 'ArrowDown') moveSel(1, 0);
+  else if (k === 'ArrowLeft') moveSel(0, -1);
+  else if (k === 'ArrowRight') moveSel(0, 1);
+  else if (k === 'Enter' || k === 'F2') startEdit();
+  else if (k === 'PageUp') step(1);
+  else if (k === 'PageDown') step(-1);
+  else if (/^[0-9.\-]$/.test(k)) startEdit(k);
+  else return;
+  e.preventDefault();
+});
+function onCellWritten(p) {
+  const m = S.maps[p.map]; if (!m) return;
+  const k = p.row * m.cols + p.col;
+  m.cells[k] = p.value;
+  m._lo = Math.min(m._lo, p.value); m._hi = Math.max(m._hi, p.value);
+  editedSet(p.map).add(k);
+  if (!(S.editing && S.sel && S.sel.map === p.map && S.sel.row === p.row && S.sel.col === p.col)) refreshCell(p.map, p.row, p.col);
+  updateLive(false);
+}
+
+// ------------------------------------------------------------------ live values
+
+let liveQueued = false;
+function onLive(v) {
+  S.live = v;
+  if (!liveQueued) { liveQueued = true; requestAnimationFrame(() => { liveQueued = false; updateLive(false); }); }
+}
+function updateLive(force) {
+  const v = S.live;
+  if (v.length) {
+    for (let i = 0; i < S.maps.length; i++) {
+      const m = S.maps[i], tb = document.getElementById('mt-' + i);
+      if (!tb || m.xMut < 0 || m.xMut >= v.length) continue;
+      const c = nearest(m.x, v[m.xMut]);
+      const r = (m.rows > 1 && m.yMut >= 0 && m.yMut < v.length) ? nearest(m.y, v[m.yMut]) : 0;
+      if (force || r !== m._lr || c !== m._lc || !tb.querySelector('td.lv')) {
+        tb.querySelectorAll('.lv, .lvh').forEach(e => e.classList.remove('lv', 'lvh'));
+        const td = tb.querySelector('td[data-r="' + r + '"][data-c="' + c + '"]'); if (td) td.classList.add('lv');
+        const xh = tb.querySelector('th[data-xc="' + c + '"]'); if (xh) xh.classList.add('lvh');
+        const yh = tb.querySelector('th[data-yr="' + r + '"]'); if (yh && m.rows > 1) yh.classList.add('lvh');
+        m._lr = r; m._lc = c;
+      }
+      const lt = document.getElementById('lv-' + i);
+      if (lt) lt.textContent = 'now ' + (m.rows > 1 && m.yMut >= 0 && m.yMut < v.length ? fmt(v[m.yMut], m.yFormat) + ' · ' : '') + fmt(v[m.xMut], m.xFormat);
+    }
+  }
+  const strip = document.getElementById('strip');
+  if (strip) {
+    const items = Object.entries(S.mut).sort((a, b) => a[0] - b[0]).filter(([n]) => +n < v.length)
+      .map(([n, name]) => '<span><i>' + esc(name) + '</i>' + fmtLive(v[+n]) + '</span>').join('');
+    const ed = Object.values(S.edited).reduce((a, s) => a + s.size, 0);
+    strip.innerHTML = (items || '<span class="hint">' + (S.connected ? 'Waiting for live values…' : 'Live values appear here when connected.') + '</span>') +
+      '<span class="note">' + (ed ? ed + ' cell' + (ed > 1 ? 's' : '') + ' changed in RAM this session' : '') + '</span>';
+  }
+  const afr = document.getElementById('afrVal');
+  if (afr) {
+    const wi = wbIndex();
+    if (wi >= 0 && wi < v.length) { const [a0, a5] = wbRange(); const volts = Math.max(0, Math.min(5, v[wi])); afr.textContent = (a0 + (a5 - a0) * volts / 5).toFixed(1); }
+    else afr.textContent = '--';
+  }
+}
+
+// ------------------------------------------------------------------ messages from the core
+
+function onCore(payload) {
+  let msg;
+  try { msg = typeof payload === 'string' ? JSON.parse(payload) : payload; } catch (e) { return; }
+  if (!msg || !msg.type) return;
+  switch (msg.type) {
+    case 'ready':
+      S.coreAlive = true; S.version = msg.version || '';
+      if (!POPOUT) { send({ cmd: 'hello' }); renderBar(); }
+      break;
+    case 'hello':
+      S.coreAlive = true; S.version = msg.version || S.version; S.models = msg.models || [];
+      if (POPOUT) break;
+      if (S.models.length && !S.models.some(m => m.id === S.modelId)) S.modelId = S.models[0].id;
+      send({ cmd: 'setModel', id: S.modelId });
+      renderBar(); if (S.tab === 'connect') renderPage();
+      break;
+    case 'devices': onDevices(msg.items || []); break;
+    case 'protos':
+      S.protos = msg.items || [];
+      if (POPOUT) break;
+      if (!S.protos.some(p => p.id === S.protoId)) { const jc = S.protos.find(p => /jcsbanks/i.test(p.name)); S.protoId = S.protos.length ? (jc || S.protos[0]).id : null; }
+      if (S.protoId !== null) { store.set('protoId', S.protoId); send({ cmd: 'setProto', id: S.protoId }); }
+      renderBar(); if (S.tab === 'connect') renderPage();
+      break;
+    case 'status': onStatus(msg); break;
+    case 'maps': onMaps(msg); break;
+    case 'live': onLive(msg.v || []); break;
+    case 'cellWritten': onCellWritten(msg); break;
+    case 'log': if (!POPOUT) addLog(msg.level, msg.text); break;
+    case 'coreExit':
+      S.coreAlive = false; S.connected = false; S.connecting = false;
+      if (!POPOUT) { addLog('warn', 'livemap-core stopped. Restart the app to reconnect.'); renderBar(); }
+      break;
+  }
+}
+function onDevices(items) {
+  S.devices = items;
+  if (POPOUT) return;
+  let i = items.findIndex(d => d.id === S.deviceId);
+  if (i < 0) i = items.length ? 0 : -1;
+  S.deviceIndex = i;
+  if (i >= 0 && !S.connected) { S.deviceId = items[i].id; send({ cmd: 'selectDevice', index: i }); }
+  addLog('info', items.length ? 'Adapter' + (items.length > 1 ? 's' : '') + ' found: ' + items.map(d => d.label).join(', ') : 'No adapter found. Plug in the cable.');
+  renderBar(); if (S.tab === 'connect') renderPage();
+}
+function onStatus(msg) {
+  const was = S.connected;
+  S.connected = !!msg.connected; S.connecting = false; S.failed = !!msg.failed;
+  if (msg.romId) S.romId = msg.romId;
+  if (!S.connected) { S.live = []; if (was) { S.maps = []; S.sel = null; } }
+  if (POPOUT) { renderPopout(); return; }
+  if (S.failed) addLog('warn', 'Could not connect. Check that the ignition is ON and the cable is seated, then see the messages above.');
+  if (!S.connected && was) { S.popped.clear(); addLog('info', 'Disconnected from the ECU.'); }
+  renderBar();
+  if (S.connected && !was) { S.tab = 'live'; store.set('tab', 'live'); renderTabs(); }
+  renderPage();
+}
+function onMaps(msg) {
+  S.maps = msg.items || []; S.maps.forEach(prep); S.mut = msg.mut || {};
+  S.edited = {}; S.sel = null;
+  if (POPOUT) { renderPopout(); return; }
+  if (msg.reset) addLog('info', 'Live maps reloaded from the ECU.');
+  const names = S.maps.map(m => m.name);
+  S.open = S.open.filter(n => names.includes(n));
+  if (!S.open.length) S.open = names.slice(0, 4);
+  store.set('openMaps', S.open);
+  renderBar(); renderPage();
+}
+
+// ------------------------------------------------------------------ pop-out windows
+
+function snapshot() {
+  return { maps: S.maps, mut: S.mut, live: S.live, connected: S.connected, wb: S.wb,
+           edited: Object.fromEntries(Object.entries(S.edited).map(([k, s]) => [k, Array.from(s)])) };
+}
+function applySnapshot(p) {
+  S.maps = p.maps || []; S.maps.forEach(prep); S.mut = p.mut || {}; S.live = p.live || []; S.connected = !!p.connected;
+  S.edited = {}; for (const [k, a] of Object.entries(p.edited || {})) S.edited[k] = new Set(a);
+}
+function renderPopout() {
+  const i = window.__MAP_INDEX__, m = S.maps[i];
+  S.editing = false;
+  $('#page').innerHTML = m ? paneHtml(i) : '<div class="empty">' + (S.connected ? 'Loading the map…' : 'Not connected.<br>This window shows the map again when the ECU is connected.') + '</div>';
+  if (m) { document.title = m.name + ' · Evo Live Map'; bindTables(); if (S.sel) { const td = cellTd(S.sel); if (td) td.classList.add('sel'); } }
+  updateLive(true);
+}
+
+// ------------------------------------------------------------------ start
+
+async function main() {
+  if (POPOUT) {
+    document.body.classList.add('pop');
+    await listen('core', e => onCore(e.payload));
+    await listen('maps-snapshot', e => { applySnapshot(e.payload); renderPopout(); });
+    renderPopout();
+    await emitEv('popout-ready', { index: window.__MAP_INDEX__ });
+    return;
+  }
+  renderBar(); renderTabs(); renderPage();
+  addLog('info', 'Starting the livemap engine…');
+  await listen('core', e => onCore(e.payload));
+  await listen('popout-ready', () => { emitEv('maps-snapshot', snapshot()); });
+  await listen('popout-closed', e => { S.popped.delete(Number(e.payload)); if (S.tab === 'live') renderPage(); });
+  try { await invoke('core_start'); }
+  catch (err) { addLog('warn', 'Could not start livemap-core: ' + err); }
+}
+main();
