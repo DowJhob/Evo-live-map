@@ -51,6 +51,16 @@ QVariant mapModel::data(const QModelIndex &index, int role) const
         //return getColor(value, declaration->rom_scaling.min, mapColorDiscret);
     }
         break;
+    case Qt::ForegroundRole:
+    {
+        // Readable on any colour map and in light or dark theme
+        if (backgroundColorMap == nullptr || backgroundColorMap[offset].style() == Qt::NoBrush)
+            return QVariant();
+        const QColor c = backgroundColorMap[offset].color();
+        const int luma = (299 * c.red() + 587 * c.green() + 114 * c.blue()) / 1000;
+        return QBrush(luma > 140 ? QColor(15, 15, 15) : QColor(245, 245, 245));
+    }
+        break;
     case Qt::UserRole: return value; break;
     }
     return QVariant();
