@@ -71,6 +71,12 @@ public slots:
         commDevsMngrWgt.setEnabledWBcomm(state);
     }
 
+    // Adapter / ECU / wideband settings, shown on the Connect & Setup tab
+    commDevicesWidget *setupWidget()
+    {
+        return &commDevsMngrWgt;
+    }
+
 private:
     QAction *a_start_action;
     QAction *a_ramReset;
