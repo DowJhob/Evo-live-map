@@ -61,6 +61,10 @@ QVariant mapModel::data(const QModelIndex &index, int role) const
         return QBrush(luma > 140 ? QColor(15, 15, 15) : QColor(245, 245, 245));
     }
         break;
+    case Qt::UserRole + 1:      // the cell the engine is in now
+        return traceActive && index.row() == liveRow && index.column() == liveCol;
+    case Qt::UserRole + 2:      // written to RAM this session
+        return editedCells.contains(offset);
     case Qt::UserRole: return value; break;
     }
     return QVariant();
@@ -74,6 +78,7 @@ bool mapModel::setData(const QModelIndex &index, const QVariant &value, int role
         c_updateRAM(val, index);
         int offset = index.row() * declaration->X_axis.elements + index.column();
         mapData2[offset] = val;
+        editedCells.insert(offset);
         backgroundColorMap[offset] = getColor(val, declaration->rom_scaling.min, mapColorDiscret);
 //        emit dataChanged(index, index);
         break;
@@ -174,7 +179,7 @@ void mapModel::fillMap(QVector<float> *map)
         memcpy(mapData2, map->data(), count * sizeof (float));
         for (int i = 0; i < count; i++)
         {
-            backgroundColorMap[c] = getColor(mapData2[i], declaration->rom_scaling.min, mapColorDiscret);
+            backgroundColorMap[i] = getColor(mapData2[i], declaration->rom_scaling.min, mapColorDiscret);
         }
 
     }
@@ -251,8 +256,21 @@ extern QElapsedTimer t;
 void mapModel::tracer_calc(float x, float y)
 {
     //----------------------- вычисляем координаты маркера------------------------------------------------
+    const int oldRow = liveRow, oldCol = liveCol;
     current_marker.X = axis_lookup(x, horizontalHeaderData, declaration->X_axis.elements);
     current_marker.Y = axis_lookup(y, verticalHeaderData, declaration->Y_axis.elements);
+    // live cell = the nearer of the two breakpoints on each axis
+    liveCol = current_marker.X;
+    liveRow = current_marker.Y;
+    if (current_marker.X + 1 < declaration->X_axis.elements &&
+        x > (horizontalHeaderData[current_marker.X] + horizontalHeaderData[current_marker.X + 1]) / 2)
+        liveCol++;
+    if (current_marker.Y + 1 < declaration->Y_axis.elements &&
+        y > (verticalHeaderData[current_marker.Y] + verticalHeaderData[current_marker.Y + 1]) / 2)
+        liveRow++;
+    traceActive = true;
+    if (oldRow >= 0 && (oldRow != liveRow || oldCol != liveCol))
+        emit dataChanged(index(oldRow, oldCol), index(oldRow, oldCol));
     //----------------------- блокируем обновления редакции ----------------------------------------------------------
 //    blockSignals( true );
     // Если координаты маркера не менялись то нет нужды сохранять основные цвета и перерисовывать предыдущий
