@@ -5,7 +5,8 @@ ecuManagerWidget::ecuManagerWidget(MainWindow *parent, ecu *ECU, commDevicesCont
     //    ECU->test();
 
     //=============================================================================
-    a_start_action = addAction( QIcon( ":ico/connect.png" ), "Start", this, &ecuManagerWidget::start_stop_Action);
+    a_start_action = addAction( QIcon( ":ico/connect.png" ), "Connect ECU", this, &ecuManagerWidget::start_stop_Action);
+    a_start_action->setToolTip("Click to connect to / disconnect from the ECU (the wideband has its own Start button)");
     a_start_action->setDisabled(true);
     addSeparator();
     a_ramReset = addAction(QIcon( ":ico/Memory-Freer-icon.png" ), "RAM refresh", ECU, &ecu::RAMreset);
@@ -23,6 +24,7 @@ ecuManagerWidget::ecuManagerWidget(MainWindow *parent, ecu *ECU, commDevicesCont
 
     setSizePolicy(QSizePolicy::Minimum, QSizePolicy::Preferred);
     setIconSize(QSize(200, 200));
+    setToolButtonStyle(Qt::ToolButtonTextUnderIcon);   // show the action names under the icons
 
     commDevsMngrWgt.deviceLostState();
 
@@ -67,12 +69,12 @@ void ecuManagerWidget::ECUconnected(bool state)
     a_ramReset->setDisabled(!state);
     if(state)
     {
-        a_start_action->setText("Stop");
+        a_start_action->setText("Disconnect ECU");
         commDevsMngrWgt.connectedState();
     }
     else
     {
-        a_start_action->setText("Start");
+        a_start_action->setText("Connect ECU");
         commDevsMngrWgt.devicePresentState();
     }
 }
@@ -95,7 +97,7 @@ void ecuManagerWidget::deviceSelected(device devComm)
 
 void ecuManagerWidget::start_stop_Action()
 {
-    if (a_start_action->text() == "Start")
+    if (a_start_action->text() == "Connect ECU")
     {
         emit ecuConnect(true);
     }
