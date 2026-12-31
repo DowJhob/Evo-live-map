@@ -67,6 +67,15 @@ int main(int argc, char *argv[])
 
     QObject::connect(wb, &WB::lambdaValue,                         &wbWgt, &gaugeWidget::display);
 
+    // ECU wideband: the controller's analog output is wired to the ECU's rear O2 input and read over DMA,
+    // so no USB wideband is needed. Enabled from the gauge's right-click menu.
+    qRegisterMetaType<QVector<float>>("QVector<float>");
+    QObject::connect(ECU,    &ecu::logReady,                 &wbWgt, &gaugeWidget::onEcuLog,      Qt::QueuedConnection);
+    QObject::connect(ECU,    &ecu::ecuConnected,             &wbWgt, &gaugeWidget::ecuConnected,  Qt::QueuedConnection);
+    QObject::connect(&wbWgt, &gaugeWidget::ecuWidebandNeedsLog, ECU, &ecu::startLog,              Qt::QueuedConnection);
+    QObject::connect(&wbWgt, &gaugeWidget::ecuWidebandChanged,  _ecuManager,
+                     [_ecuManager](bool active) { _ecuManager->setUsbWidebandEnabled(!active); });
+
     //========================================================================================
 
     mainWindow.setWBGUAGE(&wbWgt);
