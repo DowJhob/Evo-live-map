@@ -254,11 +254,12 @@ void mapManager::setupLiveMapUi()
     leftLay->addWidget(popBtn);
 
     QLabel *help = new QLabel(left);
+    help->setObjectName("helpCard");
     help->setWordWrap(true);
     help->setText("<b>How to edit live</b><br>"
                   "1. Connect on the Connect &amp; Setup tab.<br>"
                   "2. Tick maps in the list to show them here.<br>"
-                  "3. The highlighted cell follows the engine.<br>"
+                  "3. The <span style=\"color:#4FD1C5\">teal</span> cell follows the engine. An <span style=\"color:#F5A524\">amber</span> bar marks cells you changed.<br>"
                   "4. Select a cell, type a value, press Enter. It is written to the ECU's RAM at once.<br>"
                   "5. RAM edits are lost at key-off: copy final values into your ROM in ECUFlash.");
     leftLay->addWidget(help);
@@ -273,6 +274,7 @@ void mapManager::setupLiveMapUi()
     QVBoxLayout *rightLay = new QVBoxLayout(ui->groupBox);
     rightLay->setContentsMargins(0, 0, 0, 0);
     mdi = new QMdiArea(ui->groupBox);
+    mdi->setObjectName("liveMapArea");
     mdi->setBackground(QColor(14, 17, 22));
     rightLay->addWidget(mdi);
     ui->horizontalLayout->setStretch(0, 0);
