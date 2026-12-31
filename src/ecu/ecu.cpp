@@ -188,6 +188,8 @@ bool ecu::connectDMA(bool state)
 
 void ecu::startLog()
 {
+    // Relay the live values so other widgets (the ECU wideband gauge) can use them too.
+    connect(selectedDMAproto, &DMA_proto::logReady, this, &ecu::logReady, Qt::UniqueConnection);
     selectedDMAproto->startLog(&ecuDef.ramMut);
     // DMAproto->startLog(&ecu_model->ecuDef.ramMut);
 }
