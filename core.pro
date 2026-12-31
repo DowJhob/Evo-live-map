@@ -10,7 +10,10 @@ SOURCES -= src/main.cpp
 SOURCES += core/core_main.cpp \
     core/coreserver.cpp \
     core/patchset.cpp \
-    core/evoscanlog.cpp
+    core/evoscanlog.cpp \
+    core/wideband.cpp
 HEADERS += core/coreserver.h \
     core/patchset.h \
-    core/evoscanlog.h
+    core/evoscanlog.h \
+    core/wideband.h \
+    core/wbparsers.h

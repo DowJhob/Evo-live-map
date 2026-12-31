@@ -103,6 +103,7 @@ SOURCES += src/main.cpp\
     src/comm-device-interface/ftdi-comm.cpp \
     # src/DMA-proto/evoX-DMA.cpp \
     src/DMA-proto/jcsbanksDMA.cpp \
+    src/DMA-proto/evoXcan.cpp \
     src/DMA-proto/stockDMA.cpp \
     src/comm-device-interface/j2534-comm.cpp \
     src/comm-device-interface/op20.cpp \
@@ -183,6 +184,8 @@ HEADERS  += src/mainwindow.h \
     src/DMA-proto/pollhelper.h \
     # src/DMA-proto/evoX-DMA.h \
     src/DMA-proto/jcsbanksDMA.h \
+    src/DMA-proto/evoXcan.h \
+    src/DMA-proto/evoxframes.h \
     src/DMA-proto/stockDMA.h \
     # src/deviceNativeFilter.h \
     src/ecu/ecu-definition.h \
