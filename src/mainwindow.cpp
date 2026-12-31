@@ -4,6 +4,9 @@
 #include <QTime>
 #include <QColor>
 #include <QBrush>
+#include <QHBoxLayout>
+#include <QVBoxLayout>
+#include <QGroupBox>
 
 QListWidget *MainWindow::systemLog = nullptr;
 
@@ -20,9 +23,9 @@ void messageHandler(QtMsgType type, const QMessageLogContext &context, const QSt
                                   [=]() {
                                       auto *item = new QListWidgetItem(line);
                                       if (technical)
-                                          item->setForeground(QBrush(Qt::gray));
+                                          item->setForeground(QBrush(QColor(140, 150, 165)));
                                       else if (problem)
-                                          item->setForeground(QBrush(QColor(200, 40, 40)));
+                                          item->setForeground(QBrush(QColor(255, 130, 130)));
                                       item->setData(Qt::UserRole, technical);
                                       MainWindow::systemLog->addItem(item);
                                       if (technical && !g_showTechnical)
@@ -57,6 +60,26 @@ MainWindow::MainWindow(QWidget *parent, ecu *ECU) : QMainWindow(parent), ui(new 
     //        ui->tabWidget->addTab(&plot, "Surface");
     //        ui->tabWidget->addTab(&scat, "Surface");
     systemLog = ui->systemLog;
+
+    // ---- Tab layout: Connect & Setup | Live Map | Logger | Patcher | Hex editor | About ----
+    setupPage = new QWidget(this);
+    auto *setupLay = new QHBoxLayout(setupPage);
+    auto *logBox = new QGroupBox("Connection log", setupPage);
+    auto *logLay = new QVBoxLayout(logBox);
+    ui->gridLayout_2->removeWidget(ui->systemLog);
+    logLay->addWidget(ui->systemLog);
+    setupLay->addWidget(logBox, 1);
+
+    ui->tabWidget->clear();                 // pages are re-added below in the new order (nothing is deleted)
+    ui->sysLog->hide();
+    ui->tabWidget->addTab(setupPage, "Connect && Setup");
+    ui->tabWidget->addTab(_mapManager, "Live Map");
+    ui->tabWidget->addTab(&_loggerManager, "Logger");
+    ui->tabWidget->addTab(&patcher, "Patcher");
+    ui->tabWidget->addTab(&hexEdit, "Hex editor");
+    ui->tabWidget->addTab(ui->about, "About");
+    ui->tabWidget->setDocumentMode(true);
+    ui->tabWidget->setCurrentIndex(0);
     qInstallMessageHandler(messageHandler);
 
     // Right-click menu for the log window
@@ -85,9 +108,22 @@ void MainWindow::setECUmanager(QToolBar *_ecuManager)
 
 }
 
+void MainWindow::setSetupWidget(QWidget *w)
+{
+    setupWgt = w;
+    if (!w || !setupPage)
+        return;
+    w->setParent(setupPage);
+    static_cast<QHBoxLayout*>(setupPage->layout())->insertWidget(0, w, 0, Qt::AlignTop);
+    w->show();
+}
+
 MainWindow::~MainWindow()
 {
     qDebug() << "~MainWindow";
+    systemLog = nullptr;
+    if (setupWgt)
+        setupWgt->setParent(nullptr);     // it is a member of ecuManagerWidget: must not be deleted with this page
 
     // gaugeDelete();
     delete ui;
