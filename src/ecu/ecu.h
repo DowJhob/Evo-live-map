@@ -10,6 +10,7 @@
 // #include "src/DMA-proto/evoX-DMA.h"
 #include "src/DMA-proto/jcsbanksDMA.h"
 #include "src/DMA-proto/stockDMA.h"
+#include "src/DMA-proto/evoXcan.h"
 #include "src/ECU-model/ecu-model.h"
 #include "src/ECU-model/evo7-ecu-model.h"
 #include "src/ECU-model/evoX-ecu-model.h"

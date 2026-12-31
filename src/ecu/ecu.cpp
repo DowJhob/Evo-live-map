@@ -126,7 +126,7 @@ void ecu::setDMAproto(DMA_ProtoType _DMAprotoType)
         selectedDMAproto = new stockDMA(selectedDevComm);
         break;
     case DMA_ProtoType::tephraX:
-        selectedDMAproto = new stockDMA(selectedDevComm);
+        selectedDMAproto = new evoXcan(selectedDevComm);      // Evo X over CAN (Mode 23 / 3D)
         break;
     default:
         break;
