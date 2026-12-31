@@ -20,6 +20,13 @@ bool jcsbanksDMA::connect_()
         return false;
 
     qDebug() << "=========== jcsbanksDMA::connect ================ baudRate" << (p_devComm)->getBaudRate();
+    // Open the adapter first (same order as stockDMA). Without this the OP1.3 serial/D2XX port is never opened.
+    if( !(p_devComm)->open() )
+    {
+        qDebug() << "=========== jcsbanksDMA::connect ================ device open failed";
+        (p_devComm)->close();
+        return false;
+    }
     if( (p_devComm)->ISO9141() )
         if ( (p_devComm)->five_baud_init() )
         {
