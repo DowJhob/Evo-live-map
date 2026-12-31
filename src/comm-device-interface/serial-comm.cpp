@@ -83,8 +83,15 @@ bool serial_comm::five_baud_init()
     low_baud_sender(5, 0x00);                                 //5 baud, 0x00 ecu addr, 0x05 TCU?
     _s_port.clear(QSerialPort::Input);                        // drop bytes produced by the break toggling itself
 
-    // Wait for the real ECU answer; a short read means the ECU did not respond.
-    int got = readBlocking(in_buf, 4, 2500);
+    // MUT init reply is 3 bytes: 0x55 sync + 2 key bytes (Evo: 55 EF 85).
+    // A leading 0x00 can be left over from the break signal; skip it if present.
+    int got = readBlocking(in_buf, 3, 2500);
+    if (got >= 1 && (uchar)in_buf[0] == 0x00)
+    {
+        memmove(in_buf, in_buf + 1, got - 1);
+        got--;
+        got += readBlocking(in_buf + got, 3 - got, 500);
+    }
     QByteArray a( in_buf, got );
 
     QString aa = a.toHex(':');
@@ -92,7 +99,7 @@ bool serial_comm::five_baud_init()
     qDebug() << "FT_five_baud_ response size" << a.size() << "response" << aa;
     //emit Log("FT_five_baud_ response size " + QString::number(a.size())  + " / response " + aa);
 
-    if (a.size() < 4)
+    if (a.size() < 3 || (uchar)a.at(0) != 0x55)
     {
         qDebug() << "FT five_baud failed";
         //emit Log("FT_ five_baud failed: ");
