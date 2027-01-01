@@ -38,6 +38,9 @@ public:
     // true when [addr, addr + size) lies inside one live (RAM) map of the loaded definition file
     bool writeAllowed(quint32 addr, int size) const;
 
+    // K-line speed for the next connect (the adapter reads it when it opens)
+    void setLineBaud(uint baud);
+
 public slots:
     void setSelectedECUcommDevice(comm_device_interface *DevComm);
 

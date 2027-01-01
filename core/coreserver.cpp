@@ -152,12 +152,17 @@ void CoreServer::handleLine(const QString &line)
         if (i >= 0 && i < devices.size() && !connected)
         {
             device d = devices[i];
-            d.baudRate = 62500;
+            d.baudRate = kBaud ? kBaud : 15625;
             if (wbSource == "op20")             // the jack belongs to the adapter being replaced
                 QMetaObject::invokeMethod(wb, [this]() { wb->stop(); }, Qt::BlockingQueuedConnection);
             ctrl->setSelectedECUcommDevice(d);
             qInfo().noquote() << "Adapter selected:" << devLabel(d);
         }
+    }
+    else if (cmd == "setBaud")
+    {
+        const int b = m.value("baud").toInt(0);
+        kBaud = (b == 15625 || b == 62500) ? uint(b) : 0;
     }
     else if (cmd == "setModel")
     {
@@ -173,7 +178,31 @@ void CoreServer::handleLine(const QString &line)
     else if (cmd == "connect")
     {
         QMetaObject::invokeMethod(ECU, [this]() {
-            if (!ECU->connectDMA(true))
+            // Evo 7/8/9 ROMs answer the MUT wake-up at their own K-line speed: the factory speed is 15625,
+            // some Tephra / DMA ROMs are set to 62500. Auto tries 15625 first, then 62500.
+            const bool kline = currentModel != int(ecuModelType::EVO_X_ECU_Model);
+            QList<uint> rates;
+            if (!kline)
+                rates << 0;
+            else if (kBaud)
+                rates << kBaud;
+            else
+                rates << 15625 << 62500;
+            bool ok = false;
+            for (int k = 0; k < rates.size() && !ok; k++)
+            {
+                if (k > 0)
+                {
+                    qInfo().noquote() << QString("Trying again at %1 baud...").arg(rates[k]);
+                    QThread::msleep(3000);          // let the ECU drop the half-open session first
+                }
+                if (rates[k])
+                    ECU->setLineBaud(rates[k]);
+                ok = ECU->connectDMA(true);
+                if (ok && kline)
+                    qInfo().noquote() << QString("K-line speed: %1 baud.").arg(rates[k]);
+            }
+            if (!ok)
                 CoreServer::send(QJsonObject{ { "type", "status" }, { "connected", false }, { "failed", true }, { "romId", romId() } });
         }, Qt::QueuedConnection);
     }

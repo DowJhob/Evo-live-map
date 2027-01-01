@@ -32,6 +32,7 @@ const S = {
   devices: [], deviceId: store.get('deviceId', ''), deviceIndex: -1,
   models: [], modelId: store.get('modelId', 0),
   protos: [], protoId: store.get('protoId', null),
+  kbaud: store.get('kbaud', 0),   // K-line speed: 0 = auto (15625, then 62500)
   connected: false, connecting: false, failed: false, romId: '',
   maps: [], mut: {}, live: [],
   open: store.get('openMaps', []),
@@ -231,6 +232,7 @@ function connectHtml() {
       '<div class="card"><div class="card-h"><span class="num">2</span>ECU</div><div class="grid">' +
         '<label class="f">ECU type<select id="selModel"' + lock + '>' + models + '</select></label>' +
         '<label class="f">RAM patch in the ROM<select id="selProto"' + lock + '>' + protos + '</select></label>' +
+        (S.modelId === 1 ? '' : '<label class="f">K-line speed<select id="selBaud"' + lock + '>' + opt(0, 'Auto (15625, then 62500)', S.kbaud === 0) + opt(15625, '15625 (factory MUT speed)', S.kbaud === 15625) + opt(62500, '62500 (ROM set to 62500)', S.kbaud === 62500) + '</select></label>') +
       '</div></div>' +
       '<div class="card"><div class="card-h"><span class="num">3</span>Wideband <small>(optional)</small></div>' + wbCardHtml(presets, custom) + '</div>' +
       '<button class="btn ' + (S.connected ? 'stop' : 'go') + ' big" id="bConnect2"' + (canConnect() ? '' : ' disabled') + '>' + connectLabel() + '</button>' +
@@ -273,6 +275,7 @@ function bindConnect() {
   on('selDev', 'change', e => selectDevice(+e.target.value));
   on('selModel', 'change', e => { S.modelId = +e.target.value; store.set('modelId', S.modelId); S.protos = []; send({ cmd: 'setModel', id: S.modelId }); });
   on('selProto', 'change', e => { S.protoId = +e.target.value; store.set('protoId', S.protoId); send({ cmd: 'setProto', id: S.protoId }); });
+  on('selBaud', 'change', e => { S.kbaud = +e.target.value; store.set('kbaud', S.kbaud); send({ cmd: 'setBaud', baud: S.kbaud }); });
   on('selWbSrc', 'change', e => { S.wb.source = e.target.value; saveWb(true); if (S.wb.source === 'serial') send({ cmd: 'wbPorts' }); applyWb(); });
   on('selWbProto', 'change', e => { S.wb.proto = e.target.value; saveWb(false); applyWb(); });
   on('selWbPort', 'change', e => { S.wb.port = e.target.value; saveWb(false); applyWb(); });
@@ -701,6 +704,7 @@ function onCore(payload) {
       if (POPOUT) break;
       if (S.models.length && !S.models.some(m => m.id === S.modelId)) S.modelId = S.models[0].id;
       send({ cmd: 'setModel', id: S.modelId });
+      send({ cmd: 'setBaud', baud: S.kbaud });
       send({ cmd: 'logFiles' });
       send({ cmd: 'wbPorts' });
       applyWb();

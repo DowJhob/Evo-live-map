@@ -120,6 +120,7 @@ private:
     void onEvoSample(const QByteArray &raw, const QVector<QByteArray> &adata, qint64 t);
     QVector<QPair<quint32, int>> evoSpans;  // address spans of the running loop
     int currentModel = 0;
+    uint kBaud = 0;                         // K-line speed: 0 = auto (15625, then 62500)
     bool evoUsable(int i) const;            // MUT channels need the MUT table; Mode23 channels a connection
 
     // Wideband input: a serial controller or the OpenPort 2.0 jack

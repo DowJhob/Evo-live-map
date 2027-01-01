@@ -199,6 +199,12 @@ void ecu::stopLog()
     selectedDMAproto->stopLog();
 }
 
+void ecu::setLineBaud(uint baud)
+{
+    if (selectedDevComm)
+        selectedDevComm->setBaudRate(baud);
+}
+
 bool ecu::writeAllowed(quint32 addr, int size) const
 {
     if (size <= 0)

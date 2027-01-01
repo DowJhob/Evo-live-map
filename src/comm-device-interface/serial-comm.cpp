@@ -103,7 +103,10 @@ bool serial_comm::five_baud_init()
 
     if (a.size() < 3 || (uchar)a.at(0) != 0x55)
     {
-        qDebug() << "FT five_baud failed";
+        if (a.isEmpty())
+            qWarning().noquote() << "The ECU did not answer the wake-up. Check the ignition is ON and the OBD cable is fully seated.";
+        else                                      // bytes arrived but no 0x55 sync: the ECU talks at another speed
+            qWarning().noquote() << QString("The ECU answered the wake-up, but not at %1 baud (reply %2). Its K-line speed is different (15625 or 62500).").arg(baudRate).arg(aa);
         //emit Log("FT_ five_baud failed: ");
         return false;
     }
