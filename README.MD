@@ -362,14 +362,10 @@ The core speaks one JSON object per line. The commands are `hello`, `selectDevic
 
 ## Test status
 
-Be careful the first time you use something new on your car:
-
+- **Tested on a car:** an Evo 9 running the author's flex-fuel patched ROM (8859F715: Tephra v7 base with jcsbanks DMA enabled, FreeFuel flex fuel).
 - **Built and unit tested:** both apps build in CI. The wideband parsers, Evo X frame encoding and the multi-cell editing logic have unit tests. The interface passes a render test.
-- **Not yet verified on a car:**
-  - the Evo X CAN transport
-  - the native wideband sources
-  - the 2.0 write gate and read-back, on each adapter
-- **Before you trust a ROM:** test on the bench or with the engine off first. Make a small change, watch the log for a confirmed write, then check it with Reset RAM.
+- **Not yet verified on a car:** the Evo X CAN transport (no Evo X has been tested) and the native wideband sources.
+- **On your own car:** test on the bench or with the engine off first. Make a small change, watch the log for a confirmed write, then check it with Reset RAM.
 
 Please report results (ROM ID, cable, protocol) in the [issues](../../issues).
 
