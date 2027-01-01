@@ -1,17 +1,16 @@
 #ifndef HEXEDITOR_H
 #define HEXEDITOR_H
 
+#include "3rdparty/qhexedit2/src/qhexedit.h"
 #include <QObject>
+#include <QGroupBox>
 
 #include <QGridLayout>
 #include <QLabel>
 #include <QLineEdit>
 #include <QPushButton>
 
-#include "qhexedit/qhexedit.h"
-
-
-class hexEditor : public QWidget
+class hexEditor : public QGroupBox
 {
     Q_OBJECT
 public:

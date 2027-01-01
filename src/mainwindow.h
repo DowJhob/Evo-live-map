@@ -9,35 +9,30 @@
 #include <QLCDNumber>
 #include <QTreeWidgetItem>
 
-//#include <QMessageBox>
 #include <QStatusBar>
 
-
-
-#include "types.h"
-
-//#include "comm-device-interface/comm-device-interface.h"
-//#include "comm-device-interface/op13.h"
-//#include "comm-device-interface/op20.h"
-
-#include "deviceNativeFilter.h"
-
-#include "widgets/maintoolbar.h"
-#include "widgets/gauge_widget.h"
-#include "widgets/commParamWidget.h"
-
-
-#include "comm-device-interface/devicemanager.h"
-#include "DMA-proto/proto-manager.h"
-#include "wideband/wb-manager.h"
+//#include "src/widgets/3D/s3dplot.h"
+//#include "src/widgets/3D/s3dscatter.h"
+#include "qlistwidget.h"
+#include "src/widgets/Patcher/patcher.h"
+//#include "src/widgets/analizer.h"
+#include "src/widgets/mapManager/mapmanager.h"
+// #include "types.h"
 
 #include "widgets/mapWidget/mapwidget.h"
-#include "widgets/hexEditor/qhexedit/qhexedit.h"
 #include "widgets/hexEditor/hexeditor.h"
+#include "widgets/gauge_widget.h"
+
+// #include "widgets/ecuManagerWidget.h"/
+
+#include "widgets/loggermanager.h"
+
 
 namespace Ui {
 class MainWindow;
 }
+
+//using namespace Qwt3D;
 
 class MainWindow : public QMainWindow
 {
@@ -45,64 +40,42 @@ class MainWindow : public QMainWindow
 
 public:
     QHash<QString, mapWidget*> ptrRAMtables;
-
     ~MainWindow();
-    explicit MainWindow(QWidget *parent = nullptr);
+    explicit MainWindow(QWidget *parent = nullptr, ecu *ECU = nullptr);
+    void setECUmanager(QToolBar *_ecuManager);
+    void setSetupWidget(QWidget *w);          // adapter / ECU / wideband settings shown on the Connect & Setup tab
+    static QListWidget *systemLog;
 
 protected:
     void closeEvent(QCloseEvent *event);
 
 public slots:
-    void setDeviceManager(deviceManager *devManager);
-
-    void setProtoManager(protoManager *protoManager);
-
-    void setWBManager(wbManager *wbManager);
-
-    void setWidebandWidge(gaugeWidget *wbWgt);
-
-    void deviceEvent(comm_device_interface *devComm);
-
-    void ecu_connected();
-    void createMap(mapDefinition *dMap);
-    void Log(QString str);
+    void deviceEventLog(QString msg, int pos);
+    void setWBGUAGE(gaugeWidget *wbWgt);
 
 private slots:
-    void StartButton_slot();
-    void itemChecks(QTreeWidgetItem *item, int column);
 
 private:
-    QString start_action= "Start";
+
+    //    s3Dplot plot;
+    //s3Dscatter scat;
+    //    Analizer an;
+    ecu *ECU = nullptr;
     Ui::MainWindow *ui;
-    mainToolBar *_mainToolBar;
-    commParamWidget *cpW;
 
-    void createMapTree(Map *tab);
-    void freeMapTree();
-
-    void create_gauge(QString name, mutParam *param);
-    void gaugeDelete();
-
-    QToolBar *loggerWidgetBar = nullptr;
-
-    //======================== widget's =================================
-    hexEditor *hexEdit;
-    gaugeWidget *tactrix_afr_lcd = nullptr;
     //======================== widget lists =================================
-    QSet<gaugeWidget*> gauge_widget_set;
-
-    QVector<QColor> colormap;
-    void colorFromFile(QString filename);
+    // QSet<gaugeWidget*> gauge_widget_set;
+    //======================== widget's =================================
+    // ecuManagerWidget *_ecuManager = nullptr;
+    mapManager *_mapManager = nullptr;
+    loggerManager _loggerManager;
+    hexEditor hexEdit;
+    Patcher patcher;
+    QToolBar *loggerWidgetBar = nullptr;
+    QWidget *setupPage = nullptr;             // Connect & Setup tab
+    QWidget *setupWgt = nullptr;              // owned by ecuManagerWidget, only shown here
 
 signals:
-    void connectECU(int);
-    void disConnectECU();
-
-    void updateRAM(abstractMemoryScaled);
-    void resetRAM();
-
-    void dataLog(QVector<float>);
-
     void _exit();
 
 };

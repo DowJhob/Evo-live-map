@@ -26,16 +26,12 @@ void Scaling::fromXML(const QDomElement &el)
         _storagetype = Storagetype::uint16;
     else if (storagetype == "uint32")
         _storagetype = Storagetype::uint32;
-    else if (storagetype == "bloblist")
-    {
-        //                parseEntry(el);    //пропарсим вложенные тэги патча и оригинала
-    }
     //else
     {
         format = el.attribute("format");
         increment = el.attribute("inc").toFloat(nullptr);
-        min = el.attribute("min").toInt(nullptr);
-        max = el.attribute("max").toInt(nullptr);
+        min = el.attribute("min").toDouble(nullptr);
+        max = el.attribute("max").toDouble(nullptr);
         toexpr = el.attribute("toexpr");
         frexpr = el.attribute("frexpr");
         if (el.attribute("endian") == "big")
@@ -62,4 +58,3 @@ void Scaling::setFastNotation()
     frexpr2.setFastNotation(frexpr);
     toexpr2.setFastNotation(toexpr);
 }
-

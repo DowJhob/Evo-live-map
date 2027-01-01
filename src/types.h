@@ -1,7 +1,7 @@
 #ifndef TYPES_H
 #define TYPES_H
 
-#include "map-decl/scaling.h"
+#include <QtGlobal>
 
 enum class dir
 {
@@ -60,16 +60,10 @@ enum class eLogMsgType : quint8
 
 enum class deviceType{
     undef = 0,
-    OP13 = 13,
+    SERIAL,
+    FTDI = 13,
     OP20 = 20,
     J2534 = 2534
 };
-
-typedef struct
-{
-    Scaling scaling;
-    int number;
-    int offset;
-} mutParam;
 
 #endif // TYPES_H

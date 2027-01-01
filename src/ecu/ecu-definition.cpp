@@ -1,73 +1,54 @@
 #include "ecu-definition.h"
 
-ecu_definition::ecu_definition(){}
+ecuDefinition::ecuDefinition()
+{
 
-ecu_definition::~ecu_definition(){
+}
+
+ecuDefinition::~ecuDefinition()
+{
+    // qDebug() << "=========== ~ecuDefinition ================";
+    reset();
+}
+
+void ecuDefinition::reset()
+{
+    scalingsMaps.clear();
     for(auto c : qAsConst(RAMtables))
     {
         delete c;
     }
+    RAMtables.clear();
 }
 
-bool ecu_definition::fromFile(QString filename)
+bool ecuDefinition::fromFile(QString filename)
 {
     // Открываем конфиг:
     QFile* file = new QFile(filename);
     if (!file->open(QIODevice::ReadOnly | QIODevice::Text))
         return false;
-    _parser(file);        // парсим файл
+    _parser(file, "");        // парсим файл
     delete file;
     return true;
 }
 
-void ecu_definition::_parser(QIODevice *device)
+bool ecuDefinition::fromROMID(QString ROMID)
 {
-    QString errorStr;
-    int errorLine;
-    int errorColumn;
-    QDomDocument doc;
-    //открываем документ
-    if (!doc.setContent(device, true, &errorStr, &errorLine, &errorColumn))
-    {
-        qWarning("Line %d, column %d: %s", errorLine, errorColumn, "errorStr.ascii()");
-        return;
-    }
-    QDomElement root = doc.documentElement();
-    if (root.tagName() != "rom") {
-        qWarning("The file is not a rom xml");
-        return;
-    }
-    QDomNode node = root.firstChild();
-    while (!node.isNull())
-    {
-        const QDomElement el = node.toElement();
-        if (el.tagName() == "scaling")                                                 //сохраним все скалинги
-            getScaling(el);
-        if (el.tagName() == "table")                                                   // находим таблицу
-        {
-            if (!el.attribute("RAM_addr").isEmpty() )
-                getLivemap(el);
-            QString nodeName = el.attribute("name");
-            if (nodeName == "RAM_MUT")                                     //
-            {
-                RAM_MUT_addr = node.toElement().attribute("address").toUInt(nullptr, 16);
-                DEAD_var = node.toElement().attribute("DEAD_var").toUInt(nullptr, 16);
-                getMUTparam(node.toElement());
-            }
-            if (nodeName == "DEAD var")                                    //
-                DEAD_var = el.attribute("address").toUInt(nullptr, 16);
-        }
-        node = node.nextSibling();
-    }
-    // проставим скалинги
-    for(auto c : qAsConst(RAMtables))
-    {
-        c->setScaling(&scaling_qmap);
-    }
-
+    return fromFile(getFile(QApplication::applicationDirPath() + "/xml/", ROMID));
 }
 
-void ecu_definition::getMUTparam(const QDomElement &element)
+QString ecuDefinition::getFile(QString path, QString CalID)       // Для поиска файлов в каталоге
+{
+    // Пытаемся найти правильные файлы, в текущем каталоге
+    QStringList listFiles = QDir(path).entryList((CalID + "*.xml ").split(" "), QDir::Files);  //выборка файлов по маскам
+    if (listFiles.size()  == 0)            // если файл не найдем вернем егог
+        return "";
+    //return QFileDialog::getOpenFileName(nullptr,  tr("Open xml"), path, tr("xml files (*.xml)"));
+    else
+        return path + listFiles.at(0);
+}
+
+void ecuDefinition::getMUTparam(const QDomElement &element)
 {
     QDomNode node = element.firstChild();
     while (!node.isNull())
@@ -75,27 +56,66 @@ void ecu_definition::getMUTparam(const QDomElement &element)
         QDomElement el = node.toElement();
         if (el.tagName() == "ram_mut") //находим параметры мут таблицы
         {
-            mutParam _mut_param;
-            _mut_param.scaling = scaling_qmap.value(el.attribute("scaling"));
+            mutParam _mut_param(el);
+            _mut_param.setScaling(scalingsMaps.value(el.attribute("scaling")));
 
-            _mut_param.number = el.attribute("number").toInt(nullptr, 16);
-            ++RAM_MUT_count;
-            RAM_MUT.insert(_mut_param.number, _mut_param );
+            if( ramMut.size() < _mut_param.number + 1 )
+                ramMut.resize(_mut_param.number + 1);
+            ramMut[_mut_param.number] = _mut_param;
+            //RAM_MUTh.insert("", _mut_param);
         }
         node = node.nextSibling();
     }
+    int offset = 0;
+    for(int i = 0; i < ramMut.size(); i++)
+    {
+        ramMut[i].offset = offset;
+        offset += ramMut[i].scaling.getElementSize();
+    }
+
+    ramMut.byteSize = offset;
+    //RAM_MUT.resize(RAM_MUT_size);
 }
 
-
-void ecu_definition::getLivemap(const QDomElement &element)
+void ecuDefinition::getLivemap(const QDomElement &element)
 {
     Map *mainTableDeclaration = new Map;
     mainTableDeclaration->fromXML(element);
     RAMtables.insert(mainTableDeclaration->Name, mainTableDeclaration);
 }
 
-void ecu_definition::getScaling(const QDomElement &el)
+void ecuDefinition::getScaling(const QDomElement &el)
 {
     Scaling sc(el);
-    scaling_qmap.insert(sc.name, sc);
+    scalingsMaps.insert(sc.name, sc);
+}
+
+void ecuDefinition::serialize(QDomElement el)
+{
+    if (el.tagName() == "scaling")                                                 //сохраним все скалинги
+            getScaling(el);
+    if (el.tagName() == "table")                                                   // находим таблицу
+    {
+        if (!el.attribute("RAM_addr").isEmpty() )           // Если есть адрес в оперативке - парсим
+            getLivemap(el);
+    }
+    if (el.tagName() == "live")                                                   // параметры
+    {
+        QString nodeName = el.attribute("name");
+        if (nodeName == "varDEAD")
+            ramMut.DEAD_var = el.attribute("address").toUInt(nullptr, 16);
+        if (nodeName == "RAM_MUT")
+        {
+            ramMut.addr = el.attribute("address").toUInt(nullptr, 16);
+            getMUTparam(el);
+        }
+    }
+}
+
+void ecuDefinition::subSerialize(QDomNode node)
+{
+    for(auto c : qAsConst(RAMtables))
+    {
+        c->setScaling(&scalingsMaps);    // проставим скалинги
+    }
 }

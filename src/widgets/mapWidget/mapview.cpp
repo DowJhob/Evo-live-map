@@ -7,6 +7,8 @@ mapView::mapView(Map *declaration):declaration(declaration)
     setEditTriggers(QAbstractItemView::SelectedClicked|QAbstractItemView::EditKeyPressed);
 
     setSortingEnabled(false);
+    setItemDelegate(new mapCellDelegate(this));
+    setShowGrid(false);
     //setUpdatesEnabled(false);
     setUpdatesEnabled(true);
     ////------------------- сохраняем текущее положение для след расчета -------------------------------------------
@@ -32,7 +34,7 @@ extern QElapsedTimer t;
 void mapView::logReady(QVector<float> scaledValue)
 {
     //setUpdatesEnabled(false);
-    //qDebug() << "mapView::tracer_calc: " << QString::number( t.nsecsElapsed()/1000000.0) << declaration->Name;
+    //qDebug() << "mapView::logReady" << declaration->Name;
     //{1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1};
     mapModel *m = static_cast<mapModel*>(model());
     m->logReady(scaledValue);
@@ -43,9 +45,9 @@ void mapView::logReady(QVector<float> scaledValue)
 
 void mapView::keyPressEvent(QKeyEvent *event)
 {
-    if( event==QKeySequence::ZoomIn || event->matches(QKeySequence::MoveToNextPage) )
+    if( event == QKeySequence::ZoomIn || event == QKeySequence::MoveToPreviousPage)
         actionIncrease();
-    else if( event->matches( QKeySequence::ZoomOut) || event->matches(QKeySequence::MoveToPreviousPage) )
+    else if( event == QKeySequence::ZoomOut || event == QKeySequence::MoveToNextPage)
         actionDecrease();
     else if( event->matches( QKeySequence::Copy ) )
         actionCopy();
@@ -86,27 +88,31 @@ void mapView::actionPaste(){
 void mapView::actionIncrease()
 {
     auto sIx= selectedIndexes() ;
+    mapModel *_model = (mapModel*)model();
     for (auto index : qAsConst(sIx))
     {
-        auto value =  model()->index(index.row(),index.column()).data(Qt::UserRole).toFloat()
+        auto value =  _model->index(index.row(),index.column()).data(Qt::UserRole).toFloat()
                 + declaration->rom_scaling.increment
                 ;
-        qDebug()<< "value"<<value;
-        model()->setData( index, value , Qt::EditRole );
-        //update(index);
+        //qDebug()<< "value"<<value;
+        _model->setData( index, value , Qt::EditRole );
     }
+
+    _model->updArea(sIx.constFirst(), sIx.last());
 }
 
 void mapView::actionDecrease()
 {
     auto sIx= selectedIndexes() ;
+    mapModel *_model = (mapModel*)model();
     for (auto index : qAsConst(sIx))
     {
-        auto value =  model()->index(index.row(),index.column()).data(Qt::UserRole).toFloat()
+        auto value =  _model->index(index.row(),index.column()).data(Qt::UserRole).toFloat()
                 - declaration->rom_scaling.increment
                 ;
-        qDebug()<< "value"<<value;
-        model()->setData( index, value , Qt::EditRole );
+        //qDebug()<< "value"<<value;
+        _model->setData( index, value , Qt::EditRole );
         //update(index);
     }
+    _model->updArea(sIx.constFirst(), sIx.last());
 }

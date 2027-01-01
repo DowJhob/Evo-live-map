@@ -1,224 +1,150 @@
-﻿#include "mainwindow.h"
+#include "mainwindow.h"
 #include "ui_mainwindow.h"
+#include <QAction>
+#include <QTime>
+#include <QColor>
+#include <QBrush>
+#include <QHBoxLayout>
+#include <QVBoxLayout>
+#include <QGroupBox>
 
-MainWindow::MainWindow(QWidget *parent) : QMainWindow(parent), ui(new Ui::MainWindow)
+QListWidget *MainWindow::systemLog = nullptr;
+
+// Technical (debug) lines are kept in the list but hidden unless "Show technical details" is ticked.
+static bool g_showTechnical = false;
+
+void messageHandler(QtMsgType type, const QMessageLogContext &context, const QString &msg) {
+    Q_UNUSED(context);
+    if (MainWindow::systemLog) {
+        const bool technical = (type == QtDebugMsg);
+        const bool problem   = (type == QtWarningMsg || type == QtCriticalMsg || type == QtFatalMsg);
+        QString line = QTime::currentTime().toString("HH:mm:ss") + "  " + (problem ? "WARNING: " : "") + msg;
+        QMetaObject::invokeMethod(MainWindow::systemLog,
+                                  [=]() {
+                                      auto *item = new QListWidgetItem(line);
+                                      if (technical)
+                                          item->setForeground(QBrush(QColor(140, 150, 165)));
+                                      else if (problem)
+                                          item->setForeground(QBrush(QColor(255, 130, 130)));
+                                      item->setData(Qt::UserRole, technical);
+                                      MainWindow::systemLog->addItem(item);
+                                      if (technical && !g_showTechnical)
+                                          MainWindow::systemLog->setRowHidden(MainWindow::systemLog->count() - 1, true);
+                                      else
+                                          MainWindow::systemLog->scrollToBottom();
+                                  }
+                                  , Qt::QueuedConnection);
+    }
+}
+
+MainWindow::MainWindow(QWidget *parent, ecu *ECU) : QMainWindow(parent), ui(new Ui::MainWindow)
 {
     ui->setupUi(this);
-    _mainToolBar = new mainToolBar(this);
-    addToolBar(Qt::TopToolBarArea, _mainToolBar);
-    connect(_mainToolBar, &mainToolBar::s_connect, this, &MainWindow::StartButton_slot);
-    connect(_mainToolBar, &mainToolBar::s_ramReset, this, &MainWindow::resetRAM);
-
     //=============================================================================
-    cpW = new commParamWidget(this, 62500, 10);
-    ui->Settings->layout()->addWidget(cpW);
+    ui->tabWidget->addTab(&hexEdit, "Hex editor");
     //=============================================================================
-    hexEdit = new hexEditor(this);
-    ui->directHex->layout()->addWidget(hexEdit);
+    ui->tabWidget->addTab(&_loggerManager, "Logger");
     //=============================================================================
-
-    connect(ui->treeWidget, &QTreeWidget::itemClicked, this, &MainWindow::itemChecks);
-    //connect(ui->treeWidget, SIGNAL(itemClicked(QTreeWidgetItem*, int)), this, SLOT(itemChecks(QTreeWidgetItem*, int)));
+    ui->tabWidget->addTab(&patcher, "Patcher");
+    //=============================================================================
     statusBar()->showMessage("No interface", 0);
-    colorFromFile("C:\\Program Files (x86)\\OpenECU\\EcuFlash\\colormaps\\COLDFIRE.MAP") ;
+
+
+    //========================================================================================
+    _mapManager = new mapManager(this, ECU);
+    // this->_mapManager = _mapManager;
+    ui->tabWidget->addTab(_mapManager, "Map manager");
+    //=============================================================================
+    //    ui->tabWidget->addTab(&an, "Ana");
+
+    //        ui->tabWidget->addTab(&plot, "Surface");
+    //        ui->tabWidget->addTab(&scat, "Surface");
+    systemLog = ui->systemLog;
+
+    // ---- Tab layout: Connect & Setup | Live Map | Logger | Patcher | Hex editor | About ----
+    setupPage = new QWidget(this);
+    auto *setupLay = new QHBoxLayout(setupPage);
+    auto *logBox = new QGroupBox("Connection log", setupPage);
+    auto *logLay = new QVBoxLayout(logBox);
+    ui->gridLayout_2->removeWidget(ui->systemLog);
+    logLay->addWidget(ui->systemLog);
+    setupLay->addWidget(logBox, 1);
+
+    ui->tabWidget->clear();                 // pages are re-added below in the new order (nothing is deleted)
+    ui->sysLog->hide();
+    ui->tabWidget->addTab(setupPage, "Connect && Setup");
+    ui->tabWidget->addTab(_mapManager, "Live Map");
+    ui->tabWidget->addTab(&_loggerManager, "Logger");
+    ui->tabWidget->addTab(&patcher, "Patcher");
+    ui->tabWidget->addTab(&hexEdit, "Hex editor");
+    ui->tabWidget->addTab(ui->about, "About");
+    ui->tabWidget->setDocumentMode(true);
+    ui->tabWidget->setCurrentIndex(0);
+    qInstallMessageHandler(messageHandler);
+
+    // Right-click menu for the log window
+    auto *techAct = new QAction("Show technical details", ui->systemLog);
+    techAct->setCheckable(true);
+    connect(techAct, &QAction::toggled, this, [this](bool on) {
+        g_showTechnical = on;
+        for (int i = 0; i < systemLog->count(); ++i)
+            if (systemLog->item(i)->data(Qt::UserRole).toBool())
+                systemLog->setRowHidden(i, !on);
+        systemLog->scrollToBottom();
+    });
+    auto *clearAct = new QAction("Clear log", ui->systemLog);
+    connect(clearAct, &QAction::triggered, ui->systemLog, &QListWidget::clear);
+    ui->systemLog->setContextMenuPolicy(Qt::ActionsContextMenu);
+    ui->systemLog->addAction(techAct);
+    ui->systemLog->addAction(clearAct);
+
+    qInfo().noquote() << QString("livemap %1 started. Pick your adapter in the list, then click Connect ECU.").arg(GIT_VERSION);
+    qDebug() << "=========== MainWindow:: ================ QThread:" << thread();
+}
+
+void MainWindow::setECUmanager(QToolBar *_ecuManager)
+{
+    addToolBar(Qt::TopToolBarArea, _ecuManager);
+
+}
+
+void MainWindow::setSetupWidget(QWidget *w)
+{
+    setupWgt = w;
+    if (!w || !setupPage)
+        return;
+    w->setParent(setupPage);
+    static_cast<QHBoxLayout*>(setupPage->layout())->insertWidget(0, w, 0, Qt::AlignTop);
+    w->show();
 }
 
 MainWindow::~MainWindow()
 {
     qDebug() << "~MainWindow";
+    systemLog = nullptr;
+    if (setupWgt)
+        setupWgt->setParent(nullptr);     // it is a member of ecuManagerWidget: must not be deleted with this page
 
-    gaugeDelete();
+    // gaugeDelete();
     delete ui;
 }
 
 void MainWindow::closeEvent(QCloseEvent *event)
 {
     emit _exit();
+    QApplication::closeAllWindows();
 }
 
-void MainWindow::setDeviceManager(deviceManager *devManager)
+void MainWindow::deviceEventLog(QString msg, int pos)
 {
-    cpW->setDeviceManager(devManager);
-    connect(devManager, &deviceManager::deviceSelected, this, &MainWindow::deviceEvent);
+    statusBar()->showMessage(msg, pos);
 }
 
-void MainWindow::setProtoManager(protoManager *protoManager)
+void MainWindow::setWBGUAGE(gaugeWidget *wbWgt)
 {
-    cpW->setProtoManager(protoManager);
-    //connect(protoManager, &deviceManager::deviceSelected, this, &MainWindow::deviceEvent);
+    // this->_mapManager = _mapManager;
+    addToolBar(Qt::TopToolBarArea, wbWgt);
+
+    // toolbar
+    // ui->tabWidget->addTab(wbWgt, "======================");
 }
-
-void MainWindow::setWBManager(wbManager *wbManager)
-{
-    cpW->setWBManager(wbManager);
-    //connect(wbManager, &wbManager::deviceSelected, this, &MainWindow::deviceEvent);
-}
-
-void MainWindow::setWidebandWidge(gaugeWidget *wbWgt)
-{
-    _mainToolBar->addWidget(wbWgt);
-    _mainToolBar->addSeparator();
-}
-
-void MainWindow::deviceEvent(comm_device_interface *devComm)
-{
-    if(devComm == nullptr)
-    {
-        _mainToolBar->lockConnect(true);
-        statusBar()->showMessage("No interface", 0);
-        return;
-    }
-    statusBar()->showMessage(devComm->DeviceDesc + " / " + devComm->DeviceUniqueID, 0);
-    if( devComm->info() )
-        _mainToolBar->lockConnect(false);         // Показываем кнопки старт и сброс памяти
-}
-
-void MainWindow::StartButton_slot()
-{
-    if (start_action == "Start")
-    {
-        qDebug() << "MainWindow::StartButton_slot Start";
-
-        emit connectECU(cpW->baudRate);
-    }
-    else
-    {
-        emit disConnectECU();
-
-        start_action = "Start";
-        _mainToolBar->lockReset( true);
-        cpW->setDisabled(false);
-
-        gaugeDelete();
-
-        ui->treeWidget->clear();
-
-        for(mapWidget *c: qAsConst(ptrRAMtables))
-        {
-            c->hide();
-            c->deleteLater();
-        }
-        ptrRAMtables.clear();
-    }
-}
-
-void MainWindow::ecu_connected()
-{
-    cpW->setDisabled(true);
-    start_action = "Stop";
-    _mainToolBar->lockReset( false);
-}
-
-void MainWindow::createMap(mapDefinition *dMap)
-{
-    //создаем таблицу с заданной размерностью
-    //qDebug() << "====================== Create table : " << dMap->declMap->Name << " ================================";
-    dMap->declMap->elements = dMap->declMap->X_axis.elements * dMap->declMap->Y_axis.elements;
-
-    mapWidget *table = new mapWidget(nullptr, dMap, &colormap);
-
-    connect(table->mapModel_, &mapModel::updateRAM, this, &MainWindow::updateRAM);
-
-    connect(this, &MainWindow::dataLog, table->mapTable, &mapView::logReady);
-
-    connect(this, &MainWindow::_exit, table, &QWidget::deleteLater);
-
-    ptrRAMtables.insert(dMap->declMap->Name, table );
-
-    createMapTree(dMap->declMap);
-}
-
-void MainWindow::createMapTree(Map *tab)
-{
-    if (tab->addr != 0)                                    // проверим что это таблица карт, а не таблица патчей
-    {
-        QTreeWidgetItem* map_name_item = new QTreeWidgetItem(QStringList() << tab->Name + " RAM address: " + QString::number(tab->addr, 16));
-        map_name_item->setFlags(map_name_item->flags() | Qt::ItemIsUserCheckable | Qt::ItemIsSelectable);
-        map_name_item->setCheckState(0, Qt::Unchecked);
-        QTreeWidgetItem* axis_item;
-        if (tab->X_axis.addr > 0)
-        {
-            axis_item = new QTreeWidgetItem(QStringList() << tab->X_axis.Name + "  ROM address: " + QString::number(tab->X_axis.addr, 16) + "  scaling: " + tab->X_axis.rom_scaling.toexpr);
-            axis_item->setFlags(0);
-            map_name_item->addChild(axis_item);
-        }
-        if (tab->Y_axis.addr > 0)
-        {
-            axis_item = new QTreeWidgetItem(QStringList() << tab->Y_axis.Name + "  ROM address: " + QString::number(tab->Y_axis.addr, 16) + "  scaling: " + tab->X_axis.rom_scaling.toexpr);
-            axis_item->setFlags(0);
-            map_name_item->addChild(axis_item);
-        }
-        ui->treeWidget->addTopLevelItem(map_name_item);
-    }
-}
-
-void MainWindow::itemChecks(QTreeWidgetItem *item, int column)
-{
-    mapWidget *map = ptrRAMtables.value( item->text(column).split(" RAM").at(0), nullptr );
-    if (map == nullptr)
-        return;
-    if ( item->checkState(column) )
-        map->show();
-    else
-        map->hide();
-}
-
-void MainWindow::create_gauge(QString name, mutParam *param)
-{
-    if ( loggerWidgetBar == nullptr)
-    {
-        loggerWidgetBar = new QToolBar(this);
-        loggerWidgetBar->setMovable(true);
-        loggerWidgetBar->setMinimumSize(100, 100);
-        loggerWidgetBar->setSizePolicy(QSizePolicy::Minimum, QSizePolicy::Minimum);
-        //loggerWidgetBar->setAllowedAreas( Qt::BottomToolBarArea);
-        //insertToolBar(ui->toolBar, loggerWidgetBar);
-        addToolBar(Qt::BottomToolBarArea, loggerWidgetBar);
-    }
-    gaugeWidget *_gauge_widget = new gaugeWidget(name, 4, ui->tabWidget);
-    //    ui->toolBar->addWidget(_graph_log_widget);
-    //ui->logger_verticalLayout->layout()->addWidget(_gauge_widget);
-    loggerWidgetBar->addWidget(_gauge_widget);
-    gauge_widget_set.insert(_gauge_widget);
-}
-
-void MainWindow::gaugeDelete()
-{
-    //foreach (gauge_widget *gauge, gauge_widget_set)
-    //    for (gauge_widget *gauge : qAsConst(gauge_widget_set))
-    //        gauge->deleteLater();
-    //    gauge_widget_set.clear();
-
-}
-
-void MainWindow::colorFromFile(QString filename)
-{
-    // Открываем конфиг:
-    QFile* file = new QFile(filename);
-    if (!file->open(QIODevice::ReadOnly | QIODevice::Text))
-    {
-        qDebug() << "file fail";
-        //return nullptr;
-    }
-
-    QStringList sl;
-
-    //QVector<QColor> *colormap = new QVector<QColor>;
-
-    qDebug() << "file ";
-    while( !file->atEnd())
-    {
-        sl = QString(file->readLine()).simplified()
-                .split(' ');
-        if(sl.count() == 3)
-            colormap.append(QColor(sl[0].toInt(), sl[1].toInt(), sl[2].toInt()));
-        //qDebug() << "colormap" ;
-    }
-    delete file;
-}
-
-void MainWindow::Log(QString str)
-{
-    ui->systemLog->addItem(str);
-}
-

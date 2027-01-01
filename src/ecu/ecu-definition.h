@@ -1,57 +1,53 @@
 #ifndef ECU_DEFINITION_H
 #define ECU_DEFINITION_H
 
-#include <QFile>
-
-#include <QtXml/QDomDocument>
-#include <src/abstract-memory.h>
-
-#include <QtEndian>
-#include <QList>
-#include <QStack>
-#include <QChar>
-#include <QMap>
 #include <QDebug>
+#include <QApplication>
+#include <QFile>
+#include <QFileDialog>
+#include <QMessageBox>
+#include <QDomDocument>
+#include <QTranslator>
 
-
-
-#include <math.h>
-#include "../types.h"
+#include "mutparam.h"
+#include "rammut.h"
 #include "../map-decl/map.h"
+#include "src/xmlmanager.h"
 
-
-typedef struct                                       // Содержимое таблицы
-{
-    Map *declMap;
-    abstractMemoryScaled Map;
-    abstractMemoryScaled X_axis;
-    abstractMemoryScaled Y_axis;
-} mapDefinition;
-
-class ecu_definition
+class ecuDefinition : public xmlManager
 {
 public:
-    quint32 DEAD_var;
-    quint32 RAM_MUT_addr;
-    QVector<mutParam> RAM_MUT;
-    quint32 RAM_MUT_count = 0;
-
+    ramMUT ramMut;
     QHash<QString, Map*> RAMtables;
 
-    ecu_definition();
-    ~ecu_definition();
-public:
+    QString lastError;
+
+    ecuDefinition();
+    ~ecuDefinition();
+
+    void reset();
+
     bool fromFile(QString filename);
+    bool fromROMID(QString ROMID);
+    QString getFile(QString path, QString CalID);
 
 private:
+    QHash<QString, Scaling> scalingsMaps;                     //контейнер скалингов
 
-    QHash<QString, Scaling> scaling_qmap;                     //контейнер скалингов
-
-    void _parser(QIODevice *device);
+//    void _parser(QIODevice *device, QString includeID);
     void getMUTparam(const QDomElement &element);
 
     void getLivemap(const QDomElement &element);
     void getScaling(const QDomElement &el);
+
+//    QDomElement getXMLDom(QIODevice *device);
+
+
+    void serialize(QDomElement el);
+
+    void subSerialize(QDomNode node);
+
+
 };
 
 #endif // ECU_DEFINITION_H
